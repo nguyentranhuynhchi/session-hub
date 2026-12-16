@@ -262,25 +262,27 @@
     .empty { text-align: center; padding: 34px 16px; color: var(--muted); font-size: 13px; }
 
     /* Guide Step Cards & Lightbox */
-    .step-list { display: flex; flex-direction: column; gap: 16px; }
+    .step-list { display: flex; flex-direction: column; gap: 18px; max-width: 880px; margin: 0 auto; }
     .step-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-      padding: 16px 18px; box-shadow: 0 1px 1px rgba(0, 28, 36, 0.05);
+      padding: 20px 24px; box-shadow: 0 1px 1px rgba(0, 28, 36, 0.05);
     }
-    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .step-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
     .step-num {
-      width: 24px; height: 24px; border-radius: 50%; background: var(--aws-blue); color: #fff;
-      font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; border-radius: 50%; background: var(--aws-blue); color: #fff;
+      font-size: 14px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
       flex-shrink: 0;
     }
-    .step-title { font-size: 14px; font-weight: 700; color: var(--text); margin: 0; }
-    .step-desc { font-size: 13px; color: var(--text-2); margin: 0 0 12px; }
+    .step-title { font-size: 16.5px; font-weight: 700; color: var(--text); margin: 0; }
+    .step-desc { font-size: 15px; line-height: 1.6; color: var(--text-2); margin: 0 0 14px; }
     .guide-img {
-      width: 100%; max-width: 760px; border: 1px solid var(--border); border-radius: 6px;
-      display: block; cursor: zoom-in; transition: box-shadow 0.15s, border-color 0.15s;
+      width: auto; max-width: min(100%, 540px); max-height: 290px; object-fit: contain;
+      border: 1px solid var(--border); border-radius: 6px;
+      display: block; margin: 12px auto 0; cursor: zoom-in;
+      transition: box-shadow 0.15s, border-color 0.15s;
     }
     .guide-img:hover { border-color: var(--aws-blue); box-shadow: 0 4px 14px rgba(9, 114, 211, 0.16); }
-    .img-hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+    .img-hint { font-size: 12px; color: var(--muted); margin-top: 8px; text-align: center; }
     .lightbox-bg {
       position: fixed; inset: 0; background: rgba(15, 20, 25, 0.86);
       display: none; align-items: center; justify-content: center; z-index: 90; padding: 24px;
@@ -321,9 +323,6 @@
           <span class="side-count" id="navAccountCount">0</span>
         </div>
         <div class="side-group" style="margin-top:14px;">Guides</div>
-        <div class="side-item" data-view="setup" onclick="switchView('setup')">
-          <span>New user setup</span>
-        </div>
         <div class="side-item" data-view="guide-accounts" onclick="switchView('guide-accounts')">
           <span>Add account guide</span>
         </div>
@@ -396,9 +395,9 @@
               <div class="card">
                 <div class="card-head"><h2 class="card-title">Quick guides</h2></div>
                 <div class="card-body" style="display:flex; flex-direction:column; gap:8px;">
-                  <a class="link" onclick="switchView('setup')">New user setup (Antigravity MCP)</a>
                   <a class="link" onclick="switchView('guide-accounts', { guideTab: 'colab' })">Add Colab account</a>
                   <a class="link" onclick="switchView('guide-accounts', { guideTab: 'kaggle' })">Add Kaggle account</a>
+                  <a class="link" onclick="switchView('guide-accounts', { guideTab: 'pool' })">Export / Import pool (.hubpack)</a>
                 </div>
               </div>
             </div>
@@ -438,58 +437,9 @@
           </div>
         </section>
 
-        <!-- VIEW: NEW USER SETUP -->
-        <section id="view-setup" style="display:none;">
-          <div class="page-header">
-            <h1 class="page-title">New User Setup · Connect Antigravity</h1>
-          </div>
-          <div class="step-list">
-            <div class="step-card">
-              <div class="step-head">
-                <span class="step-num">1</span>
-                <h2 class="step-title">Nhập tên của bạn &amp; Copy cấu hình MCP</h2>
-              </div>
-              <p class="step-desc">
-                Nhập tên của bạn (không dấu, vd <code>nguyen</code>, <code>quan</code>) — JSON 7 dòng bên dưới sẽ tự điền sẵn vào <code>&amp;user=</code>.
-              </p>
-              <div style="max-width:260px; margin-bottom:12px;">
-                <input id="setupNameInput" type="text" placeholder="yourname" oninput="updateSetupSnippets()" />
-              </div>
-              <pre class="code-box" id="setupJsonBox" style="margin-bottom:10px;"></pre>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn primary" id="copyPromptBtn" onclick="copySetupPrompt()">Copy Prompt + JSON (dán cho Antigravity)</button>
-                <button class="btn" id="copyJsonBtn" onclick="copySetupJson()">Copy JSON</button>
-              </div>
-            </div>
-
-            <div class="step-card">
-              <div class="step-head">
-                <span class="step-num">2</span>
-                <h2 class="step-title">Dán vào Antigravity kêu AI tự lưu config</h2>
-              </div>
-              <p class="step-desc">
-                Mở <b>Antigravity</b> → dán đoạn vừa copy ở Bước 1 vào khung chat và gửi. AI sẽ tự ghi vào <code>~/.gemini/config/mcp_config.json</code> *(nếu bạn chạy qua lệnh <code>session-hub</code> trên CMD thì bước này đã được tự động làm sẵn!)*.
-              </p>
-              <pre class="code-box" id="setupPromptPreview" style="font-size:12px;"></pre>
-            </div>
-
-            <div class="step-card">
-              <div class="step-head">
-                <span class="step-num">3</span>
-                <h2 class="step-title">Mở chat mới &amp; kiểm tra trên Compute Dashboard</h2>
-              </div>
-              <p class="step-desc">
-                Mở cuộc trò chuyện mới trong Antigravity rồi thử gõ: <i>"Dùng session-hub kiểm tra các tài khoản đang rảnh và chạy thử 1 script in Hello World"</i>.
-              </p>
-              <img class="guide-img" src="/static/guides/setup_step1_dashboard.png" alt="Compute Dashboard" onclick="openLightbox(this.src, 'Compute Dashboard')" />
-              <div class="img-hint">Click ảnh để phóng to</div>
-            </div>
-          </div>
-        </section>
-
         <!-- VIEW: ADD ACCOUNT GUIDE -->
         <section id="view-guide-accounts" style="display:none;">
-          <div class="page-header">
+          <div class="page-header" style="max-width:880px; margin:0 auto 18px;">
             <h1 class="page-title">Add Account Guide</h1>
             <div style="display:flex; gap:10px; align-items:center;">
               <div class="seg" id="guideTabSeg">
@@ -505,10 +455,10 @@
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">1</span>
-                <h2 class="step-title">Mở + Add account → Colab → Sign in with Google</h2>
+                <h2 class="step-title">Đăng nhập Google &amp; lấy mã</h2>
               </div>
               <p class="step-desc">
-                Chọn Provider <b>Colab</b>, đặt <b>Account name</b> (vd <code>colab-01</code>), bấm <b>Sign in with Google</b>. Chọn tài khoản Google, bấm <b>Allow</b> rồi bấm <b>Copy</b> mã xác nhận:
+                Bấm <b>+ Add account</b> → chọn <b>Colab</b> → đặt tên → bấm <b>Sign in with Google</b> → <b>Allow</b> → bấm <b>Copy</b> mã.
               </p>
               <img class="guide-img" src="/static/guides/colab_step1_google_code.png" alt="Google OAuth Code" onclick="openLightbox(this.src, 'Bước 1 · Copy mã xác nhận từ Google')" />
               <div class="img-hint">Click ảnh để phóng to</div>
@@ -516,10 +466,10 @@
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">2</span>
-                <h2 class="step-title">Dán mã xác nhận &amp; bấm Add account</h2>
+                <h2 class="step-title">Dán mã &amp; lưu tài khoản</h2>
               </div>
               <p class="step-desc">
-                Quay lại cửa sổ <b>Add account</b>, dán mã vào ô <b>Step 2 · Paste authorization code from Google</b> rồi bấm <b>Add account</b>.
+                Dán mã vào ô <b>Step 2</b> rồi bấm <b>Add account</b>.
               </p>
               <img class="guide-img" src="/static/guides/colab_step2_paste_modal.png" alt="Paste Auth Code" onclick="openLightbox(this.src, 'Bước 2 · Dán mã xác nhận và lưu')" />
               <div class="img-hint">Click ảnh để phóng to</div>
@@ -527,12 +477,12 @@
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">3</span>
-                <h2 class="step-title">Hoàn tất — Không cần mở trình duyệt Colab nữa</h2>
+                <h2 class="step-title">Hoàn tất</h2>
               </div>
               <p class="step-desc">
-                Hệ thống tự nhận email Google, mã hóa lưu token, đồng bộ số CU và chuyển sang <b>Available</b> ngay lập tức.
+                Hệ thống tự nhận email, đồng bộ CU và chuyển sang <b>Available</b> — không cần mở trình duyệt Colab nữa.
               </p>
-              <img class="guide-img" src="/static/guides/colab_step3_done.png" alt="Accounts Available" onclick="openLightbox(this.src, 'Bước 3 · Tài khoản Colab & Kaggle đã sẵn sàng')" />
+              <img class="guide-img" src="/static/guides/colab_step3_done.png" alt="Accounts Available" onclick="openLightbox(this.src, 'Bước 3 · Tài khoản đã sẵn sàng')" />
               <div class="img-hint">Click ảnh để phóng to</div>
             </div>
           </div>
@@ -541,21 +491,21 @@
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">1</span>
-                <h2 class="step-title">Vào Kaggle API Settings → Create Legacy API Key</h2>
+                <h2 class="step-title">Tạo API Key trên Kaggle</h2>
               </div>
               <p class="step-desc">
-                Mở <a class="link" href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener">kaggle.com/settings/api</a> → kéo xuống mục <b>Legacy API Credentials</b> và bấm <b>Create Legacy API Key</b> *(hoặc dùng Access Token <code>KGAT_...</code>)*.
+                Mở <a class="link" href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener">kaggle.com/settings/api</a> → bấm <b>Create Legacy API Key</b> (hoặc dùng token <code>KGAT_...</code>).
               </p>
-              <img class="guide-img" src="/static/guides/kaggle_step1_settings.png" alt="Kaggle API Settings" onclick="openLightbox(this.src, 'Bước 1 · Bấm Create Legacy API Key trên Kaggle')" />
+              <img class="guide-img" src="/static/guides/kaggle_step1_settings.png" alt="Kaggle API Settings" onclick="openLightbox(this.src, 'Bước 1 · Tạo Legacy API Key trên Kaggle')" />
               <div class="img-hint">Click ảnh để phóng to</div>
             </div>
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">2</span>
-                <h2 class="step-title">Xác nhận Continue để tải file kaggle.json</h2>
+                <h2 class="step-title">Tải file kaggle.json</h2>
               </div>
               <p class="step-desc">
-                Khi hộp thoại <b>Are you sure?</b> hiện lên, bấm <b>Continue</b> để tải file <code>kaggle.json</code>.
+                Bấm <b>Continue</b> để tải <code>kaggle.json</code> về máy.
               </p>
               <img class="guide-img" src="/static/guides/kaggle_step2_confirm.png" alt="Kaggle Confirm" onclick="openLightbox(this.src, 'Bước 2 · Bấm Continue để tải kaggle.json')" />
               <div class="img-hint">Click ảnh để phóng to</div>
@@ -563,12 +513,12 @@
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">3</span>
-                <h2 class="step-title">Mở kaggle.json lấy username &amp; key rồi Add account</h2>
+                <h2 class="step-title">Nhập vào + Add account</h2>
               </div>
               <p class="step-desc">
-                Mở <code>kaggle.json</code> lấy <code>username</code> và <code>key</code> → bấm <b>+ Add account</b> → chọn <b>Kaggle</b> → điền vào và bấm <b>Add account</b>.
+                Mở <code>kaggle.json</code> lấy <code>username</code> &amp; <code>key</code> → điền vào <b>+ Add account → Kaggle</b> rồi lưu.
               </p>
-              <img class="guide-img" src="/static/guides/kaggle_step3_json.png" alt="kaggle.json" onclick="openLightbox(this.src, 'Bước 3 · Lấy username và key từ file kaggle.json')" />
+              <img class="guide-img" src="/static/guides/kaggle_step3_json.png" alt="kaggle.json" onclick="openLightbox(this.src, 'Bước 3 · Lấy username và key từ kaggle.json')" />
               <div class="img-hint">Click ảnh để phóng to</div>
             </div>
           </div>
@@ -577,23 +527,23 @@
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">1</span>
-                <h2 class="step-title">Export — Đóng gói danh sách tài khoản ra file .hubpack (đã mã hóa)</h2>
+                <h2 class="step-title">Export ra file .hubpack</h2>
               </div>
               <p class="step-desc">
-                Vào mục <b>Accounts</b> → bấm <b>Export / Import</b> (hoặc từ <b>Dashboard → Actions → Export / Import pool</b>). Nhập mật khẩu chung của nhóm (tối thiểu 4 ký tự) vào ô <b>Pack password</b> rồi bấm <b>Export .hubpack</b> để tải file <code>team_pool.hubpack</code> gửi cho thành viên khác.
+                Vào <b>Accounts → Export / Import</b> → nhập mật khẩu chung (≥ 4 ký tự) → bấm <b>Export .hubpack</b> để tải file gửi nhóm.
               </p>
-              <img class="guide-img" src="/static/guides/pool_export.png" alt="Export .hubpack" onclick="openLightbox(this.src, 'Bước 1 · Nhập mật khẩu chung và bấm Export .hubpack')" />
+              <img class="guide-img" src="/static/guides/pool_export.png" alt="Export .hubpack" onclick="openLightbox(this.src, 'Bước 1 · Nhập mật khẩu và bấm Export .hubpack')" />
               <div class="img-hint">Click ảnh để phóng to</div>
             </div>
             <div class="step-card">
               <div class="step-head">
                 <span class="step-num">2</span>
-                <h2 class="step-title">Import — Nạp toàn bộ tài khoản vào máy mới chỉ trong 1 click</h2>
+                <h2 class="step-title">Import vào máy mới</h2>
               </div>
               <p class="step-desc">
-                Trên máy thành viên mới, mở <b>Export / Import</b> → nhập đúng <b>Pack password</b> đã thống nhất → bấm <b>Import .hubpack</b> và chọn file <code>team_pool.hubpack</code>. Hệ thống tự giải mã và nhập toàn bộ tài khoản Colab + Kaggle vào cụm, sau đó bấm <b>Sync all</b> để cập nhật quota.
+                Mở <b>Export / Import</b> → nhập đúng mật khẩu → bấm <b>Import .hubpack</b> chọn file → bấm <b>Sync all</b> là dùng ngay.
               </p>
-              <img class="guide-img" src="/static/guides/pool_import.png" alt="Import .hubpack" onclick="openLightbox(this.src, 'Bước 2 · Nhập mật khẩu và chọn file .hubpack để Import')" />
+              <img class="guide-img" src="/static/guides/pool_import.png" alt="Import .hubpack" onclick="openLightbox(this.src, 'Bước 2 · Nhập mật khẩu và Import file .hubpack')" />
               <div class="img-hint">Click ảnh để phóng to</div>
             </div>
           </div>
@@ -753,16 +703,11 @@
       if (clean) localStorage.setItem('session_hub_user', clean);
       else localStorage.removeItem('session_hub_user');
       document.getElementById('navUserBadge').textContent = clean ? '@' + clean : '';
-      document.getElementById('setupNameInput').value = clean;
-      updateSetupSnippets();
     }
 
     async function initApp() {
       const u = getUser();
       document.getElementById('navUserBadge').textContent = u ? '@' + u : '';
-      const setupIn = document.getElementById('setupNameInput');
-      if (setupIn) setupIn.value = u || '';
-      updateSetupSnippets();
       try {
         await refreshAll(false);
         startLive();
@@ -787,10 +732,9 @@
       document.querySelectorAll('.side-item').forEach(el => {
         el.classList.toggle('active', el.dataset.view === view);
       });
-      ['dashboard', 'accounts', 'setup', 'guide-accounts'].forEach(v => {
+      ['dashboard', 'accounts', 'guide-accounts'].forEach(v => {
         document.getElementById('view-' + v).style.display = v === view ? 'block' : 'none';
       });
-      if (view === 'setup') updateSetupSnippets();
       if (view === 'guide-accounts' && opts.guideTab) {
         const idx = opts.guideTab === 'kaggle' ? 1 : (opts.guideTab === 'pool' ? 2 : 0);
         const btn = document.querySelectorAll('#guideTabSeg button')[idx];
@@ -966,39 +910,13 @@
       }
     }
 
-    /* Guides & Setup */
+    /* Guides */
     function switchGuideTab(tab, btn) {
       document.querySelectorAll('#guideTabSeg button').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
       document.getElementById('guide-panel-colab').style.display = tab === 'colab' ? 'flex' : 'none';
       document.getElementById('guide-panel-kaggle').style.display = tab === 'kaggle' ? 'flex' : 'none';
       document.getElementById('guide-panel-pool').style.display = tab === 'pool' ? 'flex' : 'none';
-    }
-
-    function updateSetupSnippets() {
-      const rawName = (document.getElementById('setupNameInput')?.value || '').trim();
-      const userName = rawName ? encodeURIComponent(rawName) : 'yourname';
-      const mcpUrl = `${window.location.origin}/mcp?user=${userName}`;
-      const jsonStr = JSON.stringify({ mcpServers: { 'session-hub': { url: mcpUrl } } }, null, 2);
-      const promptStr = `Ghi đoạn cấu hình MCP sau vào file ~/.gemini/config/mcp_config.json giúp tôi để kết nối với session-hub:\n\n${jsonStr}`;
-      const jsonBox = document.getElementById('setupJsonBox');
-      const promptBox = document.getElementById('setupPromptPreview');
-      if (jsonBox) jsonBox.textContent = jsonStr;
-      if (promptBox) promptBox.textContent = promptStr;
-    }
-
-    function copySetupJson() {
-      copyText(document.getElementById('setupJsonBox').textContent);
-      const btn = document.getElementById('copyJsonBtn');
-      btn.textContent = 'Copied!';
-      setTimeout(() => { btn.textContent = 'Copy JSON'; }, 1500);
-    }
-
-    function copySetupPrompt() {
-      copyText(document.getElementById('setupPromptPreview').textContent);
-      const btn = document.getElementById('copyPromptBtn');
-      btn.textContent = 'Copied!';
-      setTimeout(() => { btn.textContent = 'Copy Prompt + JSON (dán cho Antigravity)'; }, 1500);
     }
 
     function openLightbox(src, cap) {
