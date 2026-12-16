@@ -1,0 +1,1206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Session Hub · Compute Console</title>
+  <style>
+    :root {
+      --nav-bg: #16191f;
+      --nav-border: #2a3342;
+      --canvas: #f2f3f3;
+      --surface: #ffffff;
+      --border: #d5dbdb;
+      --border-soft: #eaeded;
+      --text: #16191f;
+      --text-2: #414d5c;
+      --muted: #687078;
+      --aws-orange: #ec7211;
+      --aws-orange-hover: #d9650b;
+      --aws-blue: #0972d3;
+      --aws-blue-bg: #f2f8fd;
+      --green: #037f0c;
+      --green-bg: #f2fcf3;
+      --amber: #945200;
+      --amber-bg: #fff8e6;
+      --red: #d91515;
+      --red-bg: #fff5f5;
+      --red-border: #f5b8b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--canvas);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    /* Top Cloud Console Header */
+    .topnav {
+      position: sticky; top: 0; z-index: 40;
+      height: 48px; background: var(--nav-bg); color: #ffffff;
+      border-bottom: 1px solid var(--nav-border);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 18px; gap: 16px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px;
+      white-space: nowrap; letter-spacing: -0.01em;
+    }
+    .brand-mark {
+      background: var(--aws-orange); color: #ffffff; font-size: 11px; font-weight: 800;
+      padding: 3px 7px; border-radius: 4px; letter-spacing: 0.04em;
+    }
+    .nav-search {
+      flex: 1; max-width: 440px;
+      background: #0f1419; border: 1px solid #414d5c; color: #f8fafc;
+      border-radius: 4px; padding: 6px 10px; font-size: 12.5px; outline: none;
+    }
+    .nav-search:focus { border-color: #539fe5; }
+    .nav-search::placeholder { color: #879596; }
+    .nav-right { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+    .live-ind {
+      display: inline-flex; align-items: center; gap: 6px; color: #d5dbdb; cursor: pointer;
+      padding: 4px 8px; border-radius: 4px;
+    }
+    .live-ind:hover { background: #232f3e; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot.green { background: #22c55e; }
+    .dot.gray { background: #94a3b8; }
+    .nav-btn {
+      background: transparent; border: 1px solid #414d5c; color: #e2e8f0;
+      border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    }
+    .nav-btn:hover { background: #232f3e; border-color: #687078; }
+
+    /* Shell Layout */
+    .shell { display: flex; min-height: calc(100vh - 48px); }
+    .sidebar {
+      width: 210px; flex-shrink: 0; background: var(--surface);
+      border-right: 1px solid var(--border); padding: 14px 0;
+    }
+    .side-group {
+      padding: 6px 16px 4px; font-size: 11px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted);
+    }
+    .side-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 18px; color: var(--text-2); cursor: pointer;
+      font-size: 13px; font-weight: 500; border-left: 3px solid transparent;
+    }
+    .side-item:hover { background: #f7f9fa; color: var(--text); }
+    .side-item.active {
+      color: var(--aws-blue); font-weight: 700;
+      background: var(--aws-blue-bg); border-left-color: var(--aws-blue);
+    }
+    .side-count {
+      font-size: 11px; font-weight: 600; color: var(--muted);
+      background: var(--canvas); padding: 1px 7px; border-radius: 10px;
+    }
+    .side-item.active .side-count { background: #dbeafe; color: var(--aws-blue); }
+
+    /* Main Content */
+    .main { flex: 1; padding: 20px 24px 40px; min-width: 0; }
+    .page-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 16px; gap: 12px; flex-wrap: wrap;
+    }
+    .page-title { margin: 0; font-size: 20px; font-weight: 700; color: var(--text); }
+    .btn {
+      border: 1px solid #879596; background: var(--surface); color: var(--text);
+      padding: 6px 14px; border-radius: 4px; cursor: pointer;
+      font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { background: #f7f9fa; border-color: #414d5c; }
+    .btn.primary { background: var(--aws-orange); border-color: var(--aws-orange); color: #ffffff; }
+    .btn.primary:hover { background: var(--aws-orange-hover); border-color: var(--aws-orange-hover); }
+    .btn.danger { color: var(--red); border-color: var(--red-border); }
+    .btn.danger:hover { background: var(--red-bg); }
+    .btn.sm { padding: 3px 9px; font-size: 12px; }
+
+    /* Alert */
+    .alert-banner {
+      background: var(--red-bg); border: 1px solid var(--red-border); border-left: 4px solid var(--red);
+      color: var(--red); padding: 10px 14px; border-radius: 4px; margin-bottom: 14px;
+      font-size: 12.5px; font-weight: 600;
+    }
+
+    /* Cloudscape Cards & Grid */
+    .dash-grid { display: grid; grid-template-columns: 1fr 290px; gap: 16px; align-items: start; }
+    @media (max-width: 960px) { .dash-grid { grid-template-columns: 1fr; } .sidebar { width: 170px; } }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 1px 1px rgba(0, 28, 36, 0.06); margin-bottom: 16px; overflow: hidden;
+    }
+    .card-head {
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .card-title { font-size: 14px; font-weight: 700; margin: 0; }
+    .card-body { padding: 16px; }
+
+    /* EC2 Resources Tile Grid */
+    .res-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    @media (max-width: 720px) { .res-grid { grid-template-columns: 1fr; } }
+    .res-tile {
+      border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px;
+      cursor: pointer; background: #ffffff; transition: border-color 0.15s;
+    }
+    .res-tile:hover { border-color: var(--aws-blue); background: var(--aws-blue-bg); }
+    .res-label { font-size: 12px; color: var(--aws-blue); font-weight: 600; margin-bottom: 6px; }
+    .res-val { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.1; }
+    .res-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; }
+    th {
+      text-align: left; font-size: 12px; font-weight: 700; color: var(--text-2);
+      padding: 10px 14px; border-bottom: 1px solid var(--border); background: #fafafa;
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 14px; border-bottom: 1px solid var(--border-soft);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: #f9fbfc; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .link { color: var(--aws-blue); cursor: pointer; font-weight: 600; text-decoration: none; }
+    .link:hover { text-decoration: underline; }
+
+    /* Badges & Chips */
+    .provider-tag {
+      display: inline-block; padding: 2px 6px; border-radius: 4px;
+      font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;
+    }
+    .provider-tag.kaggle { background: #e0f2fe; color: #0369a1; }
+    .provider-tag.colab { background: #fef3c7; color: #b45309; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+      font-weight: 600; padding: 2px 8px; border-radius: 4px; white-space: nowrap;
+    }
+    .status-pill.free, .status-pill.complete { background: var(--green-bg); color: var(--green); }
+    .status-pill.busy, .status-pill.running, .status-pill.queued, .status-pill.partial { background: var(--amber-bg); color: var(--amber); }
+    .status-pill.stale, .status-pill.cancelled { background: #f1f5f9; color: #475569; }
+    .status-pill.error { background: var(--red-bg); color: var(--red); }
+    .res-badge {
+      display: inline-block; padding: 2px 7px; border-radius: 4px;
+      background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe;
+      font-size: 11.5px; font-weight: 600; white-space: nowrap;
+    }
+    .ext-badge {
+      display: inline-block; padding: 2px 7px; border-radius: 4px;
+      background: var(--amber-bg); color: var(--amber); border: 1px solid #fde68a;
+      font-size: 11px; font-weight: 600; white-space: nowrap; margin-top: 4px;
+    }
+    .session-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border);
+      background: #f8fafc; font-size: 11.5px; margin: 2px 4px 2px 0; cursor: pointer;
+    }
+    .session-chip:hover { border-color: var(--aws-blue); background: var(--aws-blue-bg); }
+
+    /* Quota & Slot Bars */
+    .slot-bar { display: inline-flex; gap: 3px; vertical-align: middle; margin-right: 6px; }
+    .slot-cell { width: 14px; height: 8px; border-radius: 2px; background: #e2e8f0; display: inline-block; }
+    .slot-cell.used { background: var(--aws-orange); }
+    .quota-track { width: 130px; height: 6px; background: #e5e7eb; border-radius: 4px; overflow: hidden; margin: 4px 0; }
+    .quota-fill { height: 100%; background: var(--green); border-radius: 4px; }
+    .quota-fill.warn { background: var(--aws-orange); }
+    .quota-fill.full { background: var(--red); }
+    .sub-meta { font-size: 11px; color: var(--muted); }
+    .err-meta { font-size: 11px; color: var(--red); font-weight: 600; }
+
+    /* Filters */
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: #fff; }
+    .seg button {
+      border: none; background: transparent; padding: 5px 11px; font-size: 12px;
+      font-weight: 600; color: var(--text-2); cursor: pointer; border-right: 1px solid var(--border);
+    }
+    .seg button:last-child { border-right: none; }
+    .seg button.active { background: var(--aws-blue); color: #fff; }
+
+    /* Auth & Modals */
+    .auth-shell { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .auth-card {
+      width: 100%; max-width: 390px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 8px; padding: 24px;
+      box-shadow: 0 2px 8px rgba(0, 28, 36, 0.08);
+    }
+    .form-row { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+    .form-row label { font-size: 12px; font-weight: 700; color: var(--text-2); }
+    input[type="text"], input[type="password"], select, textarea {
+      border: 1px solid #879596; border-radius: 4px; padding: 7px 10px;
+      font-size: 13px; background: #fff; color: var(--text); outline: none; width: 100%;
+      font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--aws-blue); box-shadow: 0 0 0 2px rgba(9, 114, 211, 0.15); }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(22, 25, 31, 0.55);
+      display: none; align-items: center; justify-content: center; z-index: 60; padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--surface); border-radius: 8px; width: 100%; max-width: 520px;
+      max-height: 88vh; overflow-y: auto; border: 1px solid var(--border);
+    }
+    .modal-head {
+      padding: 14px 18px; border-bottom: 1px solid var(--border-soft);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .modal-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+    .modal-body { padding: 18px; }
+    .modal-foot {
+      padding: 12px 18px; border-top: 1px solid var(--border-soft);
+      display: flex; justify-content: flex-end; gap: 8px; background: #fafafa;
+    }
+    pre.code-box {
+      background: #16191f; color: #e2e8f0; padding: 12px; border-radius: 4px;
+      overflow-x: auto; font-size: 12px; line-height: 1.5; max-height: 360px; margin: 0;
+    }
+    .empty { text-align: center; padding: 34px 16px; color: var(--muted); font-size: 13px; }
+
+    /* Guide Step Cards & Lightbox */
+    .step-list { display: flex; flex-direction: column; gap: 16px; }
+    .step-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 16px 18px; box-shadow: 0 1px 1px rgba(0, 28, 36, 0.05);
+    }
+    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .step-num {
+      width: 24px; height: 24px; border-radius: 50%; background: var(--aws-blue); color: #fff;
+      font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .step-title { font-size: 14px; font-weight: 700; color: var(--text); margin: 0; }
+    .step-desc { font-size: 13px; color: var(--text-2); margin: 0 0 12px; }
+    .guide-img {
+      width: 100%; max-width: 760px; border: 1px solid var(--border); border-radius: 6px;
+      display: block; cursor: zoom-in; transition: box-shadow 0.15s, border-color 0.15s;
+    }
+    .guide-img:hover { border-color: var(--aws-blue); box-shadow: 0 4px 14px rgba(9, 114, 211, 0.16); }
+    .img-hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+    .lightbox-bg {
+      position: fixed; inset: 0; background: rgba(15, 20, 25, 0.86);
+      display: none; align-items: center; justify-content: center; z-index: 90; padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox-bg.open { display: flex; flex-direction: column; gap: 10px; }
+    .lightbox-bg img {
+      max-width: 94vw; max-height: 86vh; border-radius: 6px;
+      box-shadow: 0 12px 36px rgba(0,0,0,0.5); background: #fff;
+    }
+    .lightbox-cap { color: #e2e8f0; font-size: 13px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <!-- Sign-in View -->
+  <div id="authView" class="auth-shell" style="display:none;">
+    <div class="auth-card">
+      <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
+        <span class="brand-mark">HUB</span>
+        <span style="font-weight:700; font-size:15px;">Compute Console</span>
+      </div>
+      <div class="form-row">
+        <label>Access Token</label>
+        <input id="tokenInput" type="password" placeholder="HUB_ACCESS_TOKEN" onkeydown="if(event.key==='Enter')saveToken()" />
+      </div>
+      <div class="form-row">
+        <label>Your Name</label>
+        <input id="userInput" type="text" placeholder="e.g. nguyen" onkeydown="if(event.key==='Enter')saveToken()" />
+      </div>
+      <button class="btn primary" style="width:100%; justify-content:center;" onclick="saveToken()">Sign in</button>
+      <div id="authError" style="color:var(--red); font-size:12px; margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <!-- Console View -->
+  <div id="appView" style="display:none;">
+    <header class="topnav">
+      <div class="brand">
+        <span class="brand-mark">HUB</span>
+        <span>Compute Console</span>
+      </div>
+      <input id="globalSearch" class="nav-search" type="text" placeholder="Search accounts, identity, resources..." oninput="renderCurrentView()" />
+      <div class="nav-right">
+        <span id="liveToggle" class="live-ind" onclick="toggleLive()"><span id="liveDot" class="dot green"></span><span id="liveLabel">Live</span></span>
+        <span id="navUserBadge" style="color:#d5dbdb; font-weight:600; cursor:pointer;" title="Click to change name" onclick="promptRenameUser()"></span>
+        <button class="nav-btn" onclick="refreshAll(true)">Sync</button>
+        <button class="nav-btn" onclick="logout()">Sign out</button>
+      </div>
+    </header>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="side-group">Compute</div>
+        <div class="side-item active" data-view="dashboard" onclick="switchView('dashboard')">
+          <span>Dashboard</span>
+        </div>
+        <div class="side-item" data-view="accounts" onclick="switchView('accounts')">
+          <span>Accounts</span>
+          <span class="side-count" id="navAccountCount">0</span>
+        </div>
+        <div class="side-group" style="margin-top:14px;">Guides</div>
+        <div class="side-item" data-view="setup" onclick="switchView('setup')">
+          <span>New user setup</span>
+        </div>
+        <div class="side-item" data-view="guide-accounts" onclick="switchView('guide-accounts')">
+          <span>Add account guide</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div id="alertsBox"></div>
+
+        <!-- VIEW: DASHBOARD -->
+        <section id="view-dashboard">
+          <div class="page-header">
+            <h1 class="page-title">Compute Dashboard</h1>
+          </div>
+          <div class="dash-grid">
+            <div>
+              <div class="card">
+                <div class="card-head"><h2 class="card-title">Resources</h2></div>
+                <div class="card-body">
+                  <div class="res-grid">
+                    <div class="res-tile" onclick="switchView('accounts')">
+                      <div class="res-label">Accounts</div>
+                      <div class="res-val" id="dTotalAccounts">0</div>
+                      <div class="res-sub" id="dFreeAccounts">0 available</div>
+                    </div>
+                    <div class="res-tile" onclick="switchView('accounts')">
+                      <div class="res-label">Available slots</div>
+                      <div class="res-val" id="dAvailSlots">0</div>
+                      <div class="res-sub" id="dTotalSlots">of 0 total</div>
+                    </div>
+                    <div class="res-tile" onclick="switchView('accounts')">
+                      <div class="res-label">Active sessions</div>
+                      <div class="res-val" id="dActiveSessions">0</div>
+                      <div class="res-sub">queued / running</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Running sessions</h2>
+                  <a class="link" style="font-size:12px;" onclick="switchView('accounts')">View accounts</a>
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Session</th>
+                      <th>Account</th>
+                      <th>Resource</th>
+                      <th>Status</th>
+                      <th>Elapsed</th>
+                      <th style="text-align:right;">Logs</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashActiveBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <div class="card">
+                <div class="card-head"><h2 class="card-title">Actions</h2></div>
+                <div class="card-body" style="display:flex; flex-direction:column; gap:8px;">
+                  <button class="btn primary" style="justify-content:center;" onclick="openAddModal()">+ Add account</button>
+                  <button class="btn" style="justify-content:center;" onclick="refreshAll(true)">Sync quota &amp; status</button>
+                  <button class="btn" style="justify-content:center;" onclick="openPackModal()">Export / Import pool</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head"><h2 class="card-title">Quick guides</h2></div>
+                <div class="card-body" style="display:flex; flex-direction:column; gap:8px;">
+                  <a class="link" onclick="switchView('setup')">New user setup (Antigravity MCP)</a>
+                  <a class="link" onclick="switchView('guide-accounts', { guideTab: 'colab' })">Add Colab account</a>
+                  <a class="link" onclick="switchView('guide-accounts', { guideTab: 'kaggle' })">Add Kaggle account</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: ACCOUNTS -->
+        <section id="view-accounts" style="display:none;">
+          <div class="page-header">
+            <h1 class="page-title">Accounts</h1>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <div class="seg">
+                <button class="active" onclick="setAccountFilter('all', this)">All</button>
+                <button onclick="setAccountFilter('kaggle', this)">Kaggle</button>
+                <button onclick="setAccountFilter('colab', this)">Colab</button>
+                <button onclick="setAccountFilter('free', this)">Available</button>
+              </div>
+              <button class="btn" onclick="openPackModal()">Export / Import</button>
+              <button class="btn" onclick="refreshAll(true)">Sync all</button>
+              <button class="btn primary" onclick="openAddModal()">+ Add account</button>
+            </div>
+          </div>
+          <div class="card">
+            <table>
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th>Identity</th>
+                  <th>Quota / Compute</th>
+                  <th>Active sessions</th>
+                  <th>Status</th>
+                  <th style="text-align:right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="accountsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- VIEW: NEW USER SETUP -->
+        <section id="view-setup" style="display:none;">
+          <div class="page-header">
+            <h1 class="page-title">New User Setup · Connect Antigravity</h1>
+          </div>
+          <div class="step-list">
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">1</span>
+                <h2 class="step-title">Nhập tên của bạn &amp; Copy cấu hình MCP</h2>
+              </div>
+              <p class="step-desc">
+                Nhập tên của bạn (không dấu, vd <code>nguyen</code>, <code>quan</code>) — JSON 7 dòng bên dưới sẽ tự điền sẵn vào <code>&amp;user=</code>.
+              </p>
+              <div style="max-width:260px; margin-bottom:12px;">
+                <input id="setupNameInput" type="text" placeholder="yourname" oninput="updateSetupSnippets()" />
+              </div>
+              <pre class="code-box" id="setupJsonBox" style="margin-bottom:10px;"></pre>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn primary" id="copyPromptBtn" onclick="copySetupPrompt()">Copy Prompt + JSON (dán cho Antigravity)</button>
+                <button class="btn" id="copyJsonBtn" onclick="copySetupJson()">Copy JSON</button>
+              </div>
+            </div>
+
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">2</span>
+                <h2 class="step-title">Dán vào Antigravity kêu AI tự lưu config</h2>
+              </div>
+              <p class="step-desc">
+                Mở <b>Antigravity</b> → dán đoạn vừa copy ở Bước 1 vào khung chat và gửi. AI sẽ tự ghi vào <code>~/.gemini/config/mcp_config.json</code> *(nếu bạn chạy qua lệnh <code>session-hub</code> trên CMD thì bước này đã được tự động làm sẵn!)*.
+              </p>
+              <pre class="code-box" id="setupPromptPreview" style="font-size:12px;"></pre>
+            </div>
+
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">3</span>
+                <h2 class="step-title">Mở chat mới &amp; kiểm tra trên Compute Dashboard</h2>
+              </div>
+              <p class="step-desc">
+                Mở cuộc trò chuyện mới trong Antigravity rồi thử gõ: <i>"Dùng session-hub kiểm tra các tài khoản đang rảnh và chạy thử 1 script in Hello World"</i>.
+              </p>
+              <img class="guide-img" src="/static/guides/setup_step1_dashboard.png" alt="Compute Dashboard" onclick="openLightbox(this.src, 'Compute Dashboard')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: ADD ACCOUNT GUIDE -->
+        <section id="view-guide-accounts" style="display:none;">
+          <div class="page-header">
+            <h1 class="page-title">Add Account Guide</h1>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <div class="seg" id="guideTabSeg">
+                <button class="active" onclick="switchGuideTab('colab', this)">Add Colab</button>
+                <button onclick="switchGuideTab('kaggle', this)">Add Kaggle</button>
+              </div>
+              <button class="btn primary" onclick="openAddModal()">+ Add account</button>
+            </div>
+          </div>
+
+          <div id="guide-panel-colab" class="step-list">
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">1</span>
+                <h2 class="step-title">Mở + Add account → Colab → Sign in with Google</h2>
+              </div>
+              <p class="step-desc">
+                Chọn Provider <b>Colab</b>, đặt <b>Account name</b> (vd <code>colab-01</code>), bấm <b>Sign in with Google</b>. Chọn tài khoản Google, bấm <b>Allow</b> rồi bấm <b>Copy</b> mã xác nhận:
+              </p>
+              <img class="guide-img" src="/static/guides/colab_step1_google_code.png" alt="Google OAuth Code" onclick="openLightbox(this.src, 'Bước 1 · Copy mã xác nhận từ Google')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">2</span>
+                <h2 class="step-title">Dán mã xác nhận &amp; bấm Add account</h2>
+              </div>
+              <p class="step-desc">
+                Quay lại cửa sổ <b>Add account</b>, dán mã vào ô <b>Step 2 · Paste authorization code from Google</b> rồi bấm <b>Add account</b>.
+              </p>
+              <img class="guide-img" src="/static/guides/colab_step2_paste_modal.png" alt="Paste Auth Code" onclick="openLightbox(this.src, 'Bước 2 · Dán mã xác nhận và lưu')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">3</span>
+                <h2 class="step-title">Hoàn tất — Không cần mở trình duyệt Colab nữa</h2>
+              </div>
+              <p class="step-desc">
+                Hệ thống tự nhận email Google, mã hóa lưu token, đồng bộ số CU và chuyển sang <b>Available</b> ngay lập tức.
+              </p>
+              <img class="guide-img" src="/static/guides/colab_step3_done.png" alt="Accounts Available" onclick="openLightbox(this.src, 'Bước 3 · Tài khoản Colab & Kaggle đã sẵn sàng')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+          </div>
+
+          <div id="guide-panel-kaggle" class="step-list" style="display:none;">
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">1</span>
+                <h2 class="step-title">Vào Kaggle API Settings → Create Legacy API Key</h2>
+              </div>
+              <p class="step-desc">
+                Mở <a class="link" href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener">kaggle.com/settings/api</a> → kéo xuống mục <b>Legacy API Credentials</b> và bấm <b>Create Legacy API Key</b> *(hoặc dùng Access Token <code>KGAT_...</code>)*.
+              </p>
+              <img class="guide-img" src="/static/guides/kaggle_step1_settings.png" alt="Kaggle API Settings" onclick="openLightbox(this.src, 'Bước 1 · Bấm Create Legacy API Key trên Kaggle')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">2</span>
+                <h2 class="step-title">Xác nhận Continue để tải file kaggle.json</h2>
+              </div>
+              <p class="step-desc">
+                Khi hộp thoại <b>Are you sure?</b> hiện lên, bấm <b>Continue</b> để tải file <code>kaggle.json</code>.
+              </p>
+              <img class="guide-img" src="/static/guides/kaggle_step2_confirm.png" alt="Kaggle Confirm" onclick="openLightbox(this.src, 'Bước 2 · Bấm Continue để tải kaggle.json')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">3</span>
+                <h2 class="step-title">Mở kaggle.json lấy username &amp; key rồi Add account</h2>
+              </div>
+              <p class="step-desc">
+                Mở <code>kaggle.json</code> lấy <code>username</code> và <code>key</code> → bấm <b>+ Add account</b> → chọn <b>Kaggle</b> → điền vào và bấm <b>Add account</b>.
+              </p>
+              <img class="guide-img" src="/static/guides/kaggle_step3_json.png" alt="kaggle.json" onclick="openLightbox(this.src, 'Bước 3 · Lấy username và key từ file kaggle.json')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Add Account Modal -->
+  <div id="addModal" class="modal-bg">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Add account</h3>
+        <button class="btn sm" onclick="closeModal('addModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>Provider</label>
+          <select id="fProvider" onchange="onProviderChange()">
+            <option value="kaggle">Kaggle</option>
+            <option value="colab">Colab</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>Account name</label>
+          <input id="fName" type="text" placeholder="e.g. kaggle-01" />
+        </div>
+        <div class="form-row" id="fIdentityRow">
+          <label id="fIdentityLabel">Kaggle username</label>
+          <input id="fIdentity" type="text" placeholder="username" />
+        </div>
+        <div class="form-row" id="fApiKeyRow">
+          <label>API token / key</label>
+          <input id="fApiKey" type="password" placeholder="KGAT_... or legacy key" />
+        </div>
+        <div id="fColabOAuthBox" style="display:none;">
+          <div class="form-row">
+            <label>Step 1 · Authorize Google account</label>
+            <button type="button" class="btn" id="googleSignInBtn" style="justify-content:center; width:100%;" onclick="startGoogleOAuth()">
+              Sign in with Google
+            </button>
+          </div>
+          <div class="form-row" id="fAuthCodeRow" style="display:none;">
+            <label>Step 2 · Paste authorization code from Google</label>
+            <input id="fAuthCode" type="text" class="mono" placeholder="4/0A..." />
+          </div>
+        </div>
+        <div id="addError" style="color:var(--red); font-size:12px;"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeModal('addModal')">Cancel</button>
+        <button class="btn primary" onclick="submitAddAccount()">Add account</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export / Import Encrypted Pool Modal -->
+  <div id="packModal" class="modal-bg">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Export / Import Encrypted Pool (.hubpack)</h3>
+        <button class="btn sm" onclick="closeModal('packModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>Pack password (min 4 chars)</label>
+          <input id="packPassword" type="password" placeholder="Shared team password" />
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:14px;">
+          <button class="btn primary" onclick="doExportPack()">Export .hubpack</button>
+          <label class="btn" style="cursor:pointer;">
+            Import .hubpack
+            <input id="packFileInput" type="file" accept=".hubpack,.json" style="display:none;" onchange="doImportPack(this)" />
+          </label>
+        </div>
+        <div id="packStatus" style="font-size:12px;"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeModal('packModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Job Logs Modal -->
+  <div id="logsModal" class="modal-bg">
+    <div class="modal" style="max-width:780px;">
+      <div class="modal-head">
+        <h3 id="logsModalTitle">Session logs</h3>
+        <div style="display:flex; gap:8px;">
+          <button class="btn sm" onclick="reloadCurrentLog()">Refresh</button>
+          <button class="btn sm" onclick="closeModal('logsModal')">✕</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="logsMeta" style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;"></div>
+        <pre id="logsPre" class="code-box"></pre>
+      </div>
+      <div class="modal-foot">
+        <button class="btn primary" onclick="closeModal('logsModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Zoom Lightbox -->
+  <div id="lightboxModal" class="lightbox-bg" onclick="closeLightbox()">
+    <img id="lightboxImg" src="" alt="Preview" />
+    <div id="lightboxCap" class="lightbox-cap"></div>
+  </div>
+
+  <script>
+    let currentView = 'dashboard';
+    let accountFilter = 'all';
+    let currentLogJobId = null;
+    let currentOAuthFlowId = null;
+    let overviewData = null;
+    let liveEnabled = true;
+    let liveTimer = null;
+
+    // Auto-unlock when launched by local `session-hub` CLI via URL hash `#token=...&user=...`
+    (function bootstrapHashAuth() {
+      if (!window.location.hash || window.location.hash.length < 2) return;
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      const t = params.get('token');
+      const u = params.get('user');
+      if (t) localStorage.setItem('session_hub_token', t);
+      if (u) localStorage.setItem('session_hub_user', u);
+      if (t || u) {
+        try { window.history.replaceState(null, '', window.location.pathname); } catch (_) {}
+      }
+    })();
+
+    function getToken() { return localStorage.getItem('session_hub_token') || ''; }
+    function getUser() { return localStorage.getItem('session_hub_user') || ''; }
+
+    function apiHeaders() {
+      const h = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() };
+      if (getUser()) h['X-Hub-User'] = getUser();
+      return h;
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const res = await fetch(path, { ...opts, headers: { ...apiHeaders(), ...(opts.headers || {}) } });
+      if (res.status === 401) {
+        showAuth('Invalid token.');
+        throw new Error('Unauthorized');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function escapeHtml(v) {
+      return String(v ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    function showAuth(msg = '') {
+      document.getElementById('appView').style.display = 'none';
+      document.getElementById('authView').style.display = 'flex';
+      document.getElementById('authError').textContent = msg;
+      document.getElementById('userInput').value = getUser();
+      stopLive();
+    }
+
+    function saveToken() {
+      const t = document.getElementById('tokenInput').value.trim();
+      const u = document.getElementById('userInput').value.trim();
+      if (!t) return;
+      localStorage.setItem('session_hub_token', t);
+      if (u) localStorage.setItem('session_hub_user', u);
+      else localStorage.removeItem('session_hub_user');
+      initApp();
+    }
+
+    function promptRenameUser() {
+      const next = prompt('Your display name:', getUser());
+      if (next === null) return;
+      const clean = next.trim();
+      if (clean) localStorage.setItem('session_hub_user', clean);
+      else localStorage.removeItem('session_hub_user');
+      document.getElementById('navUserBadge').textContent = clean ? '@' + clean : '';
+      document.getElementById('setupNameInput').value = clean;
+      updateSetupSnippets();
+    }
+
+    function logout() {
+      localStorage.removeItem('session_hub_token');
+      showAuth();
+    }
+
+    async function initApp() {
+      if (!getToken()) { showAuth(); return; }
+      try {
+        await refreshAll(false);
+        document.getElementById('authView').style.display = 'none';
+        document.getElementById('appView').style.display = 'block';
+        const u = getUser();
+        document.getElementById('navUserBadge').textContent = u ? '@' + u : '';
+        document.getElementById('setupNameInput').value = u || '';
+        updateSetupSnippets();
+        startLive();
+      } catch (err) {
+        if (err.message !== 'Unauthorized') showAuth(err.message);
+      }
+    }
+
+    async function refreshAll(triggerPoll = false) {
+      if (triggerPoll) {
+        await apiFetch('/api/poll-now', { method: 'POST' }).catch(() => {});
+      }
+      overviewData = await apiFetch('/api/overview');
+      document.getElementById('navAccountCount').textContent = overviewData.total;
+      document.getElementById('alertsBox').innerHTML = (overviewData.alerts || [])
+        .map(a => `<div class="alert-banner">${escapeHtml(a)}</div>`).join('');
+      renderCurrentView();
+    }
+
+    function switchView(view, opts = {}) {
+      currentView = view;
+      document.querySelectorAll('.side-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.view === view);
+      });
+      ['dashboard', 'accounts', 'setup', 'guide-accounts'].forEach(v => {
+        document.getElementById('view-' + v).style.display = v === view ? 'block' : 'none';
+      });
+      if (view === 'setup') updateSetupSnippets();
+      if (view === 'guide-accounts' && opts.guideTab) {
+        const idx = opts.guideTab === 'kaggle' ? 1 : 0;
+        const btn = document.querySelectorAll('#guideTabSeg button')[idx];
+        if (btn) switchGuideTab(opts.guideTab, btn);
+      }
+      renderCurrentView();
+    }
+
+    function renderCurrentView() {
+      if (!overviewData) return;
+      if (currentView === 'dashboard') renderDashboard();
+      else if (currentView === 'accounts') renderAccounts();
+    }
+
+    function getQuery() {
+      return (document.getElementById('globalSearch').value || '').trim().toLowerCase();
+    }
+
+    function renderDashboard() {
+      const ov = overviewData;
+      document.getElementById('dTotalAccounts').textContent = ov.total;
+      document.getElementById('dFreeAccounts').textContent = `${ov.free} available`;
+      document.getElementById('dAvailSlots').textContent = ov.available_slots;
+      document.getElementById('dTotalSlots').textContent = `of ${ov.total_slots} total`;
+      document.getElementById('dActiveSessions').textContent = ov.active_jobs.length;
+
+      const tbody = document.getElementById('dashActiveBody');
+      const q = getQuery();
+      const active = (ov.active_jobs || []).filter(j =>
+        !q || `${j.id} ${j.title} ${j.filename} ${j.session_name} ${j.resource_type}`.toLowerCase().includes(q)
+      );
+      if (!active.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">No active sessions</td></tr>';
+        return;
+      }
+      tbody.innerHTML = active.map(j => `
+        <tr>
+          <td><a class="link" onclick="openLogsModal('${escapeHtml(j.id)}')">${escapeHtml(j.title)}</a><div class="mono" style="color:var(--muted);">${escapeHtml(j.filename)}</div></td>
+          <td><span class="provider-tag ${j.provider}">${j.provider}</span> <span style="margin-left:4px; font-weight:600;">${escapeHtml(j.session_name)}</span></td>
+          <td><span class="res-badge">${escapeHtml(j.resource_type)}</span></td>
+          <td><span class="status-pill ${j.status}">${escapeHtml(j.status)}</span></td>
+          <td class="mono">${escapeHtml(j.elapsed_text)}</td>
+          <td style="text-align:right;"><button class="btn sm" onclick="openLogsModal('${escapeHtml(j.id)}')">Logs</button></td>
+        </tr>`).join('');
+    }
+
+    function setAccountFilter(f, btn) {
+      accountFilter = f;
+      btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderAccounts();
+    }
+
+    function renderQuotaCell(s) {
+      if (s.quota_error) {
+        return `<div class="err-meta">${escapeHtml(s.quota_error)}</div>`;
+      }
+      if (s.provider === 'kaggle') {
+        const limit = s.quota_limit || 30;
+        const used = s.quota_used || 0;
+        const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+        const barCls = pct >= 95 ? 'full' : pct >= 75 ? 'warn' : '';
+        const resetTxt = s.quota_reset_at
+          ? `Reset: ${new Date(s.quota_reset_at).toLocaleDateString()}`
+          : (s.quota_synced_at ? 'Synced' : 'Not synced yet');
+        return `
+          <div class="mono"><b>${used.toFixed(1)} / ${limit.toFixed(0)}h</b> GPU</div>
+          <div class="quota-track"><div class="quota-fill ${barCls}" style="width:${pct}%"></div></div>
+          <div class="sub-meta">${escapeHtml(resetTxt)}</div>`;
+      }
+      // Colab CU balance + rate/hr
+      const cuText = s.quota_synced_at
+        ? `<b>${Number(s.quota_limit || 0).toFixed(2)} CU</b>`
+        : `<span class="sub-meta">Click Sync</span>`;
+      const rateText = s.cu_rate_hourly !== null && s.cu_rate_hourly !== undefined
+        ? `${Number(s.cu_rate_hourly).toFixed(2)} CU/hr`
+        : '';
+      return `
+        <div class="mono">${cuText}</div>
+        ${rateText ? `<div class="sub-meta">${escapeHtml(rateText)}</div>` : ''}`;
+    }
+
+    function renderAccounts() {
+      const tbody = document.getElementById('accountsBody');
+      const q = getQuery();
+      const rows = (overviewData.sessions || []).filter(s => {
+        if (accountFilter === 'kaggle' && s.provider !== 'kaggle') return false;
+        if (accountFilter === 'colab' && s.provider !== 'colab') return false;
+        if (accountFilter === 'free' && s.status !== 'free') return false;
+        if (q) {
+          const chipsText = (s.active_sessions || []).map(c => `${c.title} ${c.resource_type}`).join(' ');
+          if (!`${s.name} ${s.identity} ${s.provider} ${chipsText}`.toLowerCase().includes(q)) return false;
+        }
+        return true;
+      });
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">No accounts</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map(s => {
+        const effectiveUsed = Math.max(s.running_jobs, s.provider === 'colab' ? (s.external_active_count || 0) : 0);
+        let cells = '';
+        for (let i = 0; i < s.max_concurrent; i++) {
+          cells += `<span class="slot-cell ${i < effectiveUsed ? 'used' : ''}"></span>`;
+        }
+
+        let statusClass = s.status;
+        let statusLabel = s.status === 'free' ? 'Available' : s.status === 'busy' ? 'Full' : s.status;
+        if (s.quota_error) {
+          statusClass = 'error';
+          statusLabel = 'Auth error';
+        } else if (s.provider === 'kaggle' && s.quota_synced_at && s.quota_limit > 0 && s.quota_used >= s.quota_limit) {
+          statusClass = 'error';
+          statusLabel = 'GPU quota 0h';
+        } else if (effectiveUsed >= s.max_concurrent) {
+          statusClass = 'busy';
+          statusLabel = 'Full';
+        } else if (effectiveUsed > 0) {
+          statusClass = 'partial';
+          statusLabel = 'In use';
+        }
+
+        const chips = (s.active_sessions || []).map(c => `
+          <span class="session-chip" onclick="openLogsModal('${escapeHtml(c.job_id)}')">
+            <span class="res-badge">${escapeHtml(c.resource_type)}</span>
+            <span>${escapeHtml(c.filename)}</span>
+            <span class="sub-meta">${escapeHtml(c.elapsed_text)}</span>
+          </span>`).join('');
+
+        const extExtra = s.provider === 'colab' && (s.external_active_count || 0) > s.running_jobs
+          ? `<div><span class="ext-badge">${s.external_active_count - s.running_jobs} active on Colab cloud</span></div>`
+          : '';
+
+        const relBtn = s.running_jobs > 0 || s.status === 'busy'
+          ? `<button class="btn sm" onclick="releaseAccount('${escapeHtml(s.name)}')">Release</button>` : '';
+
+        return `
+          <tr>
+            <td>
+              <span class="provider-tag ${s.provider}">${s.provider}</span>
+              <span style="margin-left:8px; font-weight:700;">${escapeHtml(s.name)}</span>
+            </td>
+            <td class="mono">${escapeHtml(s.identity)}</td>
+            <td>${renderQuotaCell(s)}</td>
+            <td>
+              <div style="margin-bottom:${chips || extExtra ? '4px' : '0'};">
+                <span class="slot-bar">${cells}</span>
+                <span class="mono">${effectiveUsed}/${s.max_concurrent}</span>
+              </div>
+              ${chips}
+              ${extExtra}
+            </td>
+            <td><span class="status-pill ${statusClass}">${escapeHtml(statusLabel)}</span></td>
+            <td style="text-align:right;">
+              <div style="display:inline-flex; gap:6px;">
+                <button class="btn sm" onclick="syncAccount('${escapeHtml(s.name)}', this)">Sync</button>
+                ${relBtn}
+                <button class="btn sm danger" onclick="deleteAccount('${escapeHtml(s.name)}')">Remove</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('');
+    }
+
+    async function syncAccount(name, btn) {
+      if (btn) btn.textContent = '...';
+      try {
+        await apiFetch(`/api/sessions/${encodeURIComponent(name)}/sync`, { method: 'POST' });
+        await refreshAll(false);
+      } finally {
+        if (btn) btn.textContent = 'Sync';
+      }
+    }
+
+    /* Guides & Setup */
+    function switchGuideTab(tab, btn) {
+      document.querySelectorAll('#guideTabSeg button').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      document.getElementById('guide-panel-colab').style.display = tab === 'colab' ? 'flex' : 'none';
+      document.getElementById('guide-panel-kaggle').style.display = tab === 'kaggle' ? 'flex' : 'none';
+    }
+
+    function updateSetupSnippets() {
+      const rawName = (document.getElementById('setupNameInput')?.value || '').trim();
+      const userName = rawName ? encodeURIComponent(rawName) : 'yourname';
+      const mcpUrl = `${window.location.origin}/mcp?token=${getToken()}&user=${userName}`;
+      const jsonStr = JSON.stringify({ mcpServers: { 'session-hub': { url: mcpUrl } } }, null, 2);
+      const promptStr = `Ghi đoạn cấu hình MCP sau vào file ~/.gemini/config/mcp_config.json giúp tôi để kết nối với session-hub:\n\n${jsonStr}`;
+      const jsonBox = document.getElementById('setupJsonBox');
+      const promptBox = document.getElementById('setupPromptPreview');
+      if (jsonBox) jsonBox.textContent = jsonStr;
+      if (promptBox) promptBox.textContent = promptStr;
+    }
+
+    function copySetupJson() {
+      copyText(document.getElementById('setupJsonBox').textContent);
+      const btn = document.getElementById('copyJsonBtn');
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = 'Copy JSON'; }, 1500);
+    }
+
+    function copySetupPrompt() {
+      copyText(document.getElementById('setupPromptPreview').textContent);
+      const btn = document.getElementById('copyPromptBtn');
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = 'Copy Prompt + JSON (dán cho Antigravity)'; }, 1500);
+    }
+
+    function openLightbox(src, cap) {
+      document.getElementById('lightboxImg').src = src;
+      document.getElementById('lightboxCap').textContent = cap || '';
+      document.getElementById('lightboxModal').classList.add('open');
+    }
+    function closeLightbox() { document.getElementById('lightboxModal').classList.remove('open'); }
+
+    /* Add Account Modal */
+    function openAddModal() {
+      currentOAuthFlowId = null;
+      document.getElementById('addError').textContent = '';
+      document.getElementById('fAuthCode').value = '';
+      document.getElementById('fAuthCodeRow').style.display = 'none';
+      document.getElementById('googleSignInBtn').textContent = 'Sign in with Google';
+      document.getElementById('addModal').classList.add('open');
+      onProviderChange();
+    }
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+    function onProviderChange() {
+      const p = document.getElementById('fProvider').value;
+      document.getElementById('fIdentityRow').style.display = p === 'kaggle' ? 'flex' : 'none';
+      document.getElementById('fApiKeyRow').style.display = p === 'kaggle' ? 'flex' : 'none';
+      document.getElementById('fColabOAuthBox').style.display = p === 'colab' ? 'block' : 'none';
+      document.getElementById('fName').placeholder = p === 'kaggle' ? 'e.g. kaggle-01' : 'e.g. colab-01';
+    }
+
+    async function startGoogleOAuth() {
+      const errEl = document.getElementById('addError');
+      errEl.textContent = '';
+      const btn = document.getElementById('googleSignInBtn');
+      btn.textContent = 'Opening Google...';
+      try {
+        const res = await apiFetch('/api/colab/oauth/start', { method: 'POST' });
+        currentOAuthFlowId = res.flow_id;
+        window.open(res.auth_url, '_blank', 'noopener');
+        document.getElementById('fAuthCodeRow').style.display = 'flex';
+        btn.textContent = 'Re-open Google Sign-in';
+      } catch (err) {
+        errEl.textContent = err.message;
+        btn.textContent = 'Sign in with Google';
+      }
+    }
+
+    async function submitAddAccount() {
+      const errEl = document.getElementById('addError');
+      errEl.textContent = '';
+      const provider = document.getElementById('fProvider').value;
+      const name = document.getElementById('fName').value.trim();
+      if (!name) { errEl.textContent = 'Account name is required.'; return; }
+
+      try {
+        if (provider === 'colab') {
+          const code = document.getElementById('fAuthCode').value.trim();
+          if (!currentOAuthFlowId || !code) {
+            errEl.textContent = 'Click "Sign in with Google" and paste the authorization code first.';
+            return;
+          }
+          await apiFetch('/api/colab/oauth/finish', {
+            method: 'POST',
+            body: JSON.stringify({ flow_id: currentOAuthFlowId, code, name }),
+          });
+          currentOAuthFlowId = null;
+          document.getElementById('fAuthCode').value = '';
+        } else {
+          const payload = {
+            provider: 'kaggle',
+            name,
+            identity: document.getElementById('fIdentity').value.trim(),
+            api_key: document.getElementById('fApiKey').value.trim() || null,
+          };
+          await apiFetch('/api/sessions', { method: 'POST', body: JSON.stringify(payload) });
+        }
+        closeModal('addModal');
+        document.getElementById('fName').value = '';
+        document.getElementById('fIdentity').value = '';
+        document.getElementById('fApiKey').value = '';
+        await refreshAll(false);
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    }
+
+    /* Export / Import Pool Pack */
+    function openPackModal() {
+      document.getElementById('packStatus').textContent = '';
+      document.getElementById('packPassword').value = '';
+      document.getElementById('packModal').classList.add('open');
+    }
+
+    async function doExportPack() {
+      const st = document.getElementById('packStatus');
+      const pwd = document.getElementById('packPassword').value.trim();
+      st.style.color = 'var(--text-2)';
+      st.textContent = 'Exporting...';
+      try {
+        const pack = await apiFetch('/api/pool/export', { method: 'POST', body: JSON.stringify({ password: pwd }) });
+        const blob = new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'team_pool.hubpack';
+        a.click();
+        st.style.color = 'var(--green)';
+        st.textContent = `Exported ${pack.count} encrypted account(s) to team_pool.hubpack.`;
+      } catch (err) {
+        st.style.color = 'var(--red)';
+        st.textContent = err.message;
+      }
+    }
+
+    async function doImportPack(input) {
+      const file = input.files?.[0];
+      input.value = '';
+      if (!file) return;
+      const st = document.getElementById('packStatus');
+      const pwd = document.getElementById('packPassword').value.trim();
+      st.style.color = 'var(--text-2)';
+      st.textContent = 'Decrypting and importing...';
+      try {
+        const pack = JSON.parse(await file.text());
+        const res = await apiFetch('/api/pool/import', {
+          method: 'POST',
+          body: JSON.stringify({ password: pwd, pack, overwrite: true }),
+        });
+        st.style.color = 'var(--green)';
+        st.textContent = `Imported: ${res.imported.length}, Updated: ${res.updated.length}, Skipped: ${res.skipped.length}.`;
+        await refreshAll(false);
+      } catch (err) {
+        st.style.color = 'var(--red)';
+        st.textContent = err.message;
+      }
+    }
+
+    async function releaseAccount(name) {
+      await apiFetch(`/api/sessions/${encodeURIComponent(name)}/release`, { method: 'POST' });
+      await refreshAll(false);
+    }
+
+    async function deleteAccount(name) {
+      if (!confirm(`Remove account "${name}"?`)) return;
+      await apiFetch(`/api/sessions/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      await refreshAll(false);
+    }
+
+    async function openLogsModal(jobId) {
+      currentLogJobId = jobId;
+      document.getElementById('logsModal').classList.add('open');
+      await reloadCurrentLog();
+    }
+
+    async function reloadCurrentLog() {
+      if (!currentLogJobId) return;
+      const res = await apiFetch(`/api/jobs/${encodeURIComponent(currentLogJobId)}/logs`);
+      const j = res.job;
+      document.getElementById('logsModalTitle').textContent = `${j.title} · ${j.id}`;
+      document.getElementById('logsMeta').innerHTML = `
+        <span class="status-pill ${j.status}">${escapeHtml(j.status)}</span>
+        <span class="res-badge">${escapeHtml(j.resource_type)}</span>
+        <span class="mono">Account: ${escapeHtml(j.session_name)}</span>
+        <span class="mono">Duration: ${escapeHtml(j.elapsed_text)}</span>`;
+      document.getElementById('logsPre').textContent = res.logs || '(empty)';
+    }
+
+    function copyText(txt) { navigator.clipboard.writeText(txt); }
+    function startLive() {
+      stopLive();
+      if (!liveEnabled) return;
+      liveTimer = setInterval(() => refreshAll(false).catch(() => {}), 8000);
+    }
+    function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
+    function toggleLive() {
+      liveEnabled = !liveEnabled;
+      document.getElementById('liveDot').className = liveEnabled ? 'dot green' : 'dot gray';
+      document.getElementById('liveLabel').textContent = liveEnabled ? 'Live' : 'Paused';
+      liveEnabled ? startLive() : stopLive();
+    }
+
+    initApp();
+  </script>
+</body>
+</html>

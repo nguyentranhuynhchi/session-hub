@@ -1,0 +1,497 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+from app.colab_bridge import build_colab_snippet
+from app.colab_runner import ADC_LOGIN_COMMAND, ColabADCRunner
+from app.config import Settings
+from app.db import HubDatabase
+from app.kaggle_runner import KaggleRunner
+from app.schemas import JobCreate
+
+MCP_PROTOCOL_VERSION = "2025-03-26"
+SERVER_INFO = {"name": "session-hub", "version": "1.0.0"}
+
+TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "list_sessions",
+        "description": (
+            "List all registered Kaggle accounts and Colab sessions in Session Hub, including live "
+            "status (free/busy/stale/error), GPU tier, quota/VRAM usage, active job counts, and any queue alerts."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "provider": {
+                    "type": "string",
+                    "enum": ["kaggle", "colab"],
+                    "description": "Optional filter by provider.",
+                },
+                "status": {
+                    "type": "string",
+                    "enum": ["free", "busy", "stale", "error"],
+                    "description": "Optional filter by live status.",
+                },
+            },
+        },
+    },
+    {
+        "name": "get_session_status",
+        "description": "Get detailed live status, GPU/VRAM info, and recent jobs for a specific Kaggle or Colab session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_name": {
+                    "type": "string",
+                    "description": "Name of the session (e.g. 'kaggle-01' or 'colab-01').",
+                },
+            },
+            "required": ["session_name"],
+        },
+    },
+    {
+        "name": "run_on_session",
+        "description": (
+            "Submit a Python training/evaluation script to run headlessly on a specific Kaggle or Colab (ADC) account, "
+            "or omit session_name to automatically select an available account. On Kaggle, pushes a private kernel via "
+            "isolated API credentials. On Colab (ADC), provisions a fresh headless Colab VM (T4/L4/A100/H100/CPU) via "
+            "google-colab-cli without a browser and streams logs back."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "description": "Full Python script source code to execute.",
+                },
+                "session_name": {
+                    "type": "string",
+                    "description": "Target session name. If omitted, picks the best available free session.",
+                },
+                "provider": {
+                    "type": "string",
+                    "enum": ["kaggle", "colab"],
+                    "description": "When session_name is omitted, restrict auto-selection to this provider.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Short run title (used as Kaggle kernel title prefix).",
+                    "default": "training-run",
+                },
+                "filename": {
+                    "type": "string",
+                    "description": "Script filename (default 'train.py').",
+                    "default": "train.py",
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Optional custom shell command for Colab sessions (default: python <filename>).",
+                },
+                "enable_gpu": {
+                    "type": "boolean",
+                    "description": "Enable GPU accelerator on Kaggle (default true).",
+                    "default": True,
+                },
+                "enable_internet": {
+                    "type": "boolean",
+                    "description": "Enable internet access in Kaggle kernel (default true).",
+                    "default": True,
+                },
+                "accelerator": {
+                    "type": "string",
+                    "description": "Requested GPU/resource type for this session (e.g., 'T4 x2', 'P100', 'RtxPro6000', 'CPU').",
+                },
+                "competition_slug": {
+                    "type": "string",
+                    "description": "Optional Kaggle competition slug to attach to the kernel.",
+                },
+                "dataset_sources": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of Kaggle dataset slugs (owner/dataset).",
+                },
+            },
+            "required": ["code"],
+        },
+    },
+    {
+        "name": "list_jobs",
+        "description": "List recent and active jobs across Kaggle and Colab sessions.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_name": {"type": "string"},
+                "status": {
+                    "type": "string",
+                    "enum": ["queued", "running", "complete", "error", "cancelled"],
+                },
+                "limit": {"type": "integer", "default": 20},
+            },
+        },
+    },
+    {
+        "name": "get_job_logs",
+        "description": "Refresh status (if Kaggle) and read live logs, exit code, and error details for a job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Job ID (e.g. 'job_a1b2c3d4e5')."},
+                "refresh": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Poll Kaggle API for latest status before returning logs.",
+                },
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
+        "name": "download_job_outputs",
+        "description": (
+            "Download output artifacts from Kaggle (or list uploaded outputs from Colab) into Session Hub's output directory "
+            "and return the file list plus previews of small text/JSON metric files."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Job ID to download outputs for."},
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
+        "name": "cancel_or_release_session",
+        "description": "Mark active job(s) cancelled and release a busy session lock back to free.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_name": {"type": "string"},
+                "job_id": {"type": "string", "description": "Optional specific job ID to cancel."},
+            },
+            "required": ["session_name"],
+        },
+    },
+    {
+        "name": "get_colab_adc_help",
+        "description": "Get the one-time gcloud ADC login command needed to generate application_default_credentials.json for adding a headless Colab account.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+class MCPHandler:
+    """Handles MCP JSON-RPC 2.0 requests over Streamable HTTP (/mcp)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        db: HubDatabase,
+        kaggle_runner: KaggleRunner,
+        colab_runner: ColabADCRunner,
+    ) -> None:
+        self.settings = settings
+        self.db = db
+        self.kaggle_runner = kaggle_runner
+        self.colab_runner = colab_runner
+        self._sessions: set[str] = set()
+
+    def create_mcp_session_id(self) -> str:
+        sid = uuid.uuid4().hex
+        self._sessions.add(sid)
+        return sid
+
+    def close_mcp_session_id(self, sid: str | None) -> None:
+        if sid:
+            self._sessions.discard(sid)
+
+    async def handle_jsonrpc(
+        self, payload: dict[str, Any], caller_user: str = "anonymous"
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        req_id = payload.get("id")
+        method = payload.get("method", "")
+        params = payload.get("params") or {}
+
+        # Notifications have no id and require no JSON-RPC response body
+        if method == "notifications/initialized" or (req_id is None and method.startswith("notifications/")):
+            return None, None
+
+        if method == "initialize":
+            sid = self.create_mcp_session_id()
+            return (
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "serverInfo": SERVER_INFO,
+                    },
+                },
+                sid,
+            )
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}, None
+
+        if method == "tools/list":
+            return (
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"tools": TOOL_DEFINITIONS},
+                },
+                None,
+            )
+
+        if method == "tools/call":
+            tool_name = params.get("name", "")
+            arguments = params.get("arguments") or {}
+            try:
+                result_obj = await self._call_tool(tool_name, arguments, caller_user=caller_user)
+                return (
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": json.dumps(result_obj, ensure_ascii=False, indent=2),
+                                }
+                            ],
+                            "isError": False,
+                        },
+                    },
+                    None,
+                )
+            except Exception as exc:
+                return (
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": f"Error: {exc}"}],
+                            "isError": True,
+                        },
+                    },
+                    None,
+                )
+
+        return (
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            },
+            None,
+        )
+
+    async def _call_tool(
+        self, name: str, args: dict[str, Any], caller_user: str = "anonymous"
+    ) -> dict[str, Any]:
+        if name == "list_sessions":
+            sessions = self.db.list_sessions(
+                provider=args.get("provider"),
+                status=args.get("status"),
+            )
+            alerts = self.db.compute_alerts()
+            return {
+                "count": len(sessions),
+                "alerts": alerts,
+                "sessions": [s.model_dump() for s in sessions],
+            }
+
+        if name == "get_session_status":
+            sname = str(args["session_name"])
+            session = self.db.get_session(sname)
+            if not session:
+                raise ValueError(f"Session '{sname}' not found.")
+            jobs = self.db.list_jobs(session_name=sname, limit=10)
+            return {
+                "session": session.model_dump(),
+                "recent_jobs": [j.model_dump() for j in jobs],
+            }
+
+        if name == "run_on_session":
+            req = JobCreate(**args)
+            if req.session_name:
+                target = self.db.get_session(req.session_name)
+                if not target:
+                    raise ValueError(f"Session '{req.session_name}' not found.")
+                if target.running_jobs >= target.max_concurrent:
+                    raise ValueError(
+                        f"Account '{target.name}' ({target.account_code}) is full "
+                        f"({target.running_jobs}/{target.max_concurrent} active sessions). "
+                        "Omit session_name to auto-pick another available account or wait for a slot."
+                    )
+                if (
+                    req.enable_gpu
+                    and target.provider == "kaggle"
+                    and target.quota_synced_at
+                    and target.quota_limit > 0
+                    and target.quota_used >= target.quota_limit
+                ):
+                    raise ValueError(
+                        f"Kaggle account '{target.name}' ({target.account_code}) has exhausted its weekly GPU quota "
+                        f"({target.quota_used:.1f}/{target.quota_limit:.0f}h). Choose another account or run with enable_gpu=false."
+                    )
+            else:
+                target = self.db.pick_free_session(provider=req.provider, enable_gpu=req.enable_gpu)
+                if not target:
+                    raise ValueError(
+                        "No available session slot across the pool (all eligible accounts are full or out of GPU quota)."
+                    )
+
+            if target.provider == "colab" and target.status == "stale":
+                raise ValueError(
+                    f"Colab session '{target.name}' is currently STALE (offline). "
+                    "Open the Colab notebook and run the worker cell first."
+                )
+
+            job = self.db.create_job(
+                session_name=target.name,
+                provider=target.provider,
+                title=req.title,
+                filename=req.filename,
+                code=req.code,
+                command=req.command,
+                enable_gpu=req.enable_gpu,
+                enable_internet=req.enable_internet,
+                accelerator=req.accelerator,
+                competition_slug=req.competition_slug,
+                dataset_sources=req.dataset_sources,
+                submitted_by=req.submitted_by or caller_user,
+            )
+
+            if target.provider == "kaggle":
+                rec = self.db.get_session_secret_record(target.name)
+                assert rec is not None
+                ok, msg, kernel_ref = await asyncio.to_thread(
+                    self.kaggle_runner.push_job, rec, job.id
+                )
+                updated = self.db.get_job(job.id)
+                return {
+                    "ok": ok,
+                    "message": msg,
+                    "kernel_ref": kernel_ref,
+                    "job": updated.model_dump() if updated else job.model_dump(),
+                }
+
+            # Colab session: prefer headless ADC runner if ADC JSON is saved (or demo)
+            rec = self.db.get_session_secret_record(target.name)
+            assert rec is not None
+            if rec.get("api_key") or rec.get("is_demo"):
+                ok, msg = await asyncio.to_thread(self.colab_runner.start_job, rec, job.id)
+                updated = self.db.get_job(job.id)
+                return {
+                    "ok": ok,
+                    "message": msg,
+                    "job": updated.model_dump() if updated else job.model_dump(),
+                }
+
+            # Legacy worker-token fallback
+            return {
+                "ok": True,
+                "message": f"Queued job {job.id} for Colab worker '{target.name}'.",
+                "job": job.model_dump(),
+            }
+
+        if name == "list_jobs":
+            jobs = self.db.list_jobs(
+                session_name=args.get("session_name"),
+                status=args.get("status"),
+                limit=int(args.get("limit", 20)),
+            )
+            return {"count": len(jobs), "jobs": [j.model_dump() for j in jobs]}
+
+        if name == "get_job_logs":
+            job_id = str(args["job_id"])
+            job = self.db.get_job(job_id)
+            if not job:
+                raise ValueError(f"Job '{job_id}' not found.")
+            if args.get("refresh", True) and job.provider == "kaggle" and job.status in ("queued", "running"):
+                rec = self.db.get_session_secret_record(job.session_name)
+                if rec:
+                    await asyncio.to_thread(self.kaggle_runner.refresh_job_status, rec, job_id)
+                    job = self.db.get_job(job_id) or job
+            logs = self.db.get_job_logs(job_id) or ""
+            return {"job": job.model_dump(), "logs": logs[-15000:]}
+
+        if name == "download_job_outputs":
+            job_id = str(args["job_id"])
+            job = self.db.get_job(job_id)
+            if not job:
+                raise ValueError(f"Job '{job_id}' not found.")
+            if job.provider == "kaggle":
+                rec = self.db.get_session_secret_record(job.session_name)
+                if not rec:
+                    raise ValueError(f"Session '{job.session_name}' not found.")
+                ok, files, detail = await asyncio.to_thread(
+                    self.kaggle_runner.download_outputs, rec, job_id
+                )
+            else:
+                out_dir = Path(job.output_dir or "")
+                files = (
+                    sorted(str(p.relative_to(out_dir)) for p in out_dir.rglob("*") if p.is_file())
+                    if out_dir.exists()
+                    else []
+                )
+                ok = True
+                detail = str(out_dir)
+
+            previews: dict[str, str] = {}
+            out_path = Path(job.output_dir or "")
+            for rel in files[:10]:
+                fp = out_path / rel
+                if fp.is_file() and fp.stat().st_size <= 50_000 and fp.suffix.lower() in (
+                    ".json", ".txt", ".csv", ".md", ".log", ".yaml", ".yml"
+                ):
+                    try:
+                        previews[rel] = fp.read_text(encoding="utf-8", errors="replace")[:4000]
+                    except OSError:
+                        pass
+            return {
+                "ok": ok,
+                "job_id": job_id,
+                "output_dir": job.output_dir,
+                "detail": detail,
+                "files": files,
+                "previews": previews,
+            }
+
+        if name == "cancel_or_release_session":
+            sname = str(args["session_name"])
+            target_s = self.db.get_session(sname)
+            if not target_s:
+                raise ValueError(f"Session '{sname}' not found.")
+            rec = self.db.get_session_secret_record(target_s.name)
+            for j in self.db.list_jobs(session_name=target_s.name, limit=20):
+                if j.provider == "colab" and j.status in ("queued", "running"):
+                    if not args.get("job_id") or args.get("job_id") == j.id:
+                        await asyncio.to_thread(self.colab_runner.stop_job, j.id, rec)
+            cancelled = self.db.release_session(target_s.name, job_id=args.get("job_id"))
+            if rec and target_s.provider == "colab" and rec.get("api_key") and not rec.get("is_demo"):
+                try:
+                    await asyncio.to_thread(self.colab_runner.sync_live_quota, rec)
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "session_name": target_s.name,
+                "account_code": target_s.account_code,
+                "cancelled_jobs": cancelled,
+                "session": self.db.get_session(target_s.name).model_dump(),  # type: ignore[union-attr]
+            }
+
+        if name == "get_colab_adc_help":
+            return {
+                "command": ADC_LOGIN_COMMAND,
+                "adc_file_windows": "%APPDATA%\\gcloud\\application_default_credentials.json",
+                "adc_file_linux_mac": "~/.config/gcloud/application_default_credentials.json",
+            }
+
+        raise ValueError(f"Unknown tool: {name}")

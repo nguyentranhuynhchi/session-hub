@@ -1,0 +1,27 @@
+# Secrets & runtime data (NEVER commit)
+.env
+data/
+*.db
+*.sqlite
+*.sqlite3
+.fernet.key
+kaggle.json
+*.hubpack
+config.json
+
+# Python & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
