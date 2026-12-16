@@ -49,6 +49,12 @@ def _build_kaggle_env(username: str, api_key: str, cfg_dir: Path) -> dict[str, s
     return env
 
 
+# Competitions that unlock special Kaggle GPUs when the account has accepted rules (userHasEntered=True)
+GPU_GRANTING_COMPETITIONS: dict[str, list[str]] = {
+    "generalist-gaming-agent": ["RtxPro6000", "L4 x4"],
+}
+
+
 def parse_kaggle_accelerator(
     enable_gpu: bool, accelerator: str | None
 ) -> tuple[str | None, str, bool, bool]:
@@ -63,7 +69,7 @@ def parse_kaggle_accelerator(
     if "P100" in norm:
         return "NvidiaTeslaP100", "Kaggle P100", True, False
     if "RTXPRO6000" in norm or "RTX6000" in norm:
-        return "NvidiaRtxPro6000", "Kaggle RTX Pro 6000", True, False
+        return "RtxPro6000", "Kaggle RTX Pro 6000", True, False
     if "L4" in norm:
         return "NvidiaL4x4", "Kaggle L4 x4", True, False
     if "T4" in norm or not norm or norm in ("GPU", "A100", "H100", "G4"):
@@ -151,6 +157,8 @@ class KaggleRunner:
         machine_shape, resource_label, eff_gpu, eff_tpu = parse_kaggle_accelerator(
             bool(job["enable_gpu"]), job.get("accelerator")
         )
+        if machine_shape == "RtxPro6000" and not comp_slug:
+            comp_slug = "generalist-gaming-agent"
         self.db.update_job(job_id, resource_type=resource_label)
 
         metadata: dict[str, Any] = {
@@ -325,6 +333,9 @@ class KaggleRunner:
 
         try:
             from kagglesdk import KaggleClient
+            from kagglesdk.competitions.types.competition_api_service import (
+                ApiGetCompetitionRequest,
+            )
             from kagglesdk.kernels.types.kernels_api_service import (
                 ApiGetAcceleratorQuotaStatisticsRequest,
             )
@@ -334,10 +345,31 @@ class KaggleRunner:
                 if api_key.startswith("KGAT_")
                 else {"username": username, "password": api_key}
             )
+            detected_comp: str | None = session_rec.get("competition_slug") or None
+            eligible_gpus: list[str] = []
+
             with KaggleClient(**kwargs) as kaggle:
                 resp = kaggle.kernels.kernels_api_client.get_accelerator_quota_statistics(
                     ApiGetAcceleratorQuotaStatisticsRequest()
                 )
+                # Check real competition membership (`userHasEntered`) for GPU-granting competitions
+                for slug, comp_gpus in GPU_GRANTING_COMPETITIONS.items():
+                    try:
+                        creq = ApiGetCompetitionRequest()
+                        creq.competition_name = slug
+                        cresp = kaggle.competitions.competition_api_client.get_competition(creq)
+                        cdata = json.loads(repr(cresp))
+                        if cdata.get("userHasEntered") is True:
+                            for g in comp_gpus:
+                                if g not in eligible_gpus:
+                                    eligible_gpus.append(g)
+                            if not detected_comp:
+                                detected_comp = slug
+                    except Exception:
+                        pass
+
+            if "T4 x2" not in eligible_gpus:
+                eligible_gpus.append("T4 x2")
 
             used_h = 0.0
             total_h = 30.0
@@ -355,9 +387,11 @@ class KaggleRunner:
                 quota_limit=total_h,
                 quota_reset_at=reset_iso,
                 plan_tier=plan_badge,
+                eligible_gpus=eligible_gpus,
+                competition_slug=detected_comp,
                 quota_error=None,
             )
-            return True, f"{used_h:.2f}/{total_h:.0f}h"
+            return True, f"{used_h:.2f}/{total_h:.0f}h (GPUs={','.join(eligible_gpus)})"
         except Exception as exc:
             msg = str(exc)
             short_err = "401 Unauthorized (key expired/invalid)" if "401" in msg else msg[:140]

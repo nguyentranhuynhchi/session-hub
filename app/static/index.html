@@ -853,10 +853,12 @@
         const resetTxt = s.quota_reset_at
           ? `Resets ${new Date(s.quota_reset_at).toLocaleDateString()}`
           : 'Weekly GPU quota';
+        const gpusTxt = (s.eligible_gpus || []).length ? `GPUs: ${s.eligible_gpus.join(', ')}` : '';
+        const subLine = [gpusTxt, resetTxt].filter(Boolean).join(' · ');
         return `
           <div class="mono"><b>${used.toFixed(1)}/${limit.toFixed(0)}h</b>${tierBadge}</div>
           <div class="quota-track"><div class="quota-fill ${barCls}" style="width:${pct}%"></div></div>
-          <div class="sub-meta">${escapeHtml(resetTxt)}</div>`;
+          <div class="sub-meta">${escapeHtml(subLine)}</div>`;
       }
       const cu = Number(s.quota_limit || 0).toFixed(1);
       const tier = (s.plan_tier || 'Normal').trim();

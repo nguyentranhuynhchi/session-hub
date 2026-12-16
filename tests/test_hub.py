@@ -256,6 +256,11 @@ def test_mcp_streamable_http_flow_and_queue_alert(client: TestClient) -> None:
     assert run_payload["ok"] is True
     assert run_payload["job"]["submitted_by"] == "nguyen"
     assert run_payload["job"]["resource_type"] == "Kaggle RTX Pro 6000"
+    from app.kaggle_runner import parse_kaggle_accelerator
+    assert parse_kaggle_accelerator(True, "RtxPro6000") == ("RtxPro6000", "Kaggle RTX Pro 6000", True, False)
+    assert parse_kaggle_accelerator(True, "L4x4") == ("NvidiaL4x4", "Kaggle L4 x4", True, False)
+    assert parse_kaggle_accelerator(True, None) == ("NvidiaTeslaT4", "Kaggle T4 x2", True, False)
+    assert parse_kaggle_accelerator(False, None) == (None, "Kaggle CPU", False, False)
     job_id = run_payload["job"]["id"]
 
     # 6. Verify /api/users/stats tracks per-user usage & resources

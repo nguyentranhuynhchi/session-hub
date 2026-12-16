@@ -103,7 +103,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "accelerator": {
                     "type": "string",
-                    "description": "Requested GPU/resource type for this session (e.g., 'T4 x2', 'P100', 'RtxPro6000', 'CPU').",
+                    "description": "Requested GPU/resource type for this session. Colab: 'T4', 'L4', 'G4', 'A100', 'H100', 'TPU:V5E1', 'CPU'. Kaggle: 'RtxPro6000' (96GB via joined competition), 'L4x4', 'T4x2', 'P100', 'TPU', 'CPU'.",
                 },
                 "competition_slug": {
                     "type": "string",

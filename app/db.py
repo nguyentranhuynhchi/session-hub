@@ -478,6 +478,7 @@ class HubDatabase:
         plan_tier: str | None = None,
         eligible_gpus: list[str] | None = None,
         max_concurrent: int | None = None,
+        competition_slug: str | None = None,
         quota_error: str | None = None,
     ) -> SessionOut | None:
         now = utc_now_iso()
@@ -507,6 +508,8 @@ class HubDatabase:
                 updates["eligible_gpus_json"] = json.dumps(eligible_gpus)
             if max_concurrent is not None:
                 updates["max_concurrent"] = max(1, int(max_concurrent))
+            if competition_slug is not None:
+                updates["competition_slug"] = competition_slug
 
             set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(
