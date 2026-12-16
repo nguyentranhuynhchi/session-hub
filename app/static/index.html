@@ -176,6 +176,30 @@
     }
     .provider-tag.kaggle { background: #e0f2fe; color: #0369a1; }
     .provider-tag.colab { background: #fef3c7; color: #b45309; }
+    .acc-wrap { display: flex; align-items: center; gap: 11px; }
+    .acc-icon {
+      width: 38px; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; flex-shrink: 0; line-height: 1;
+    }
+    .acc-icon-tier {
+      font-size: 8.5px; font-weight: 800; letter-spacing: 0.03em; margin-top: 2px;
+      text-transform: uppercase;
+    }
+    .acc-icon-tier.proplus { color: #d97706; }
+    .acc-icon-tier.pro { color: #b45309; }
+    .acc-icon-tier.normal { color: #64748b; }
+    .acc-name { font-weight: 700; color: var(--text); font-size: 13.5px; line-height: 1.25; }
+    .acc-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; color: var(--muted); margin-top: 1px;
+    }
+    .tier-pill {
+      display: inline-block; padding: 1px 6px; border-radius: 4px;
+      font-size: 11px; font-weight: 700; border: 1px solid var(--border);
+      background: #f8fafc; color: var(--text-2); margin-left: 6px; vertical-align: middle;
+    }
+    .tier-pill.proplus { background: #fffbeb; color: #b45309; border-color: #fcd34d; }
+    .tier-pill.pro { background: #fef3c7; color: #92400e; border-color: #fde68a; }
     .status-pill {
       display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
       font-weight: 600; padding: 2px 8px; border-radius: 4px; white-space: nowrap;
@@ -788,33 +812,62 @@
       renderAccounts();
     }
 
+    function renderProviderIcon(s) {
+      if (s.provider === 'kaggle') {
+        return `
+          <div class="acc-icon" title="Kaggle">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6.2 3.5h2.9v10.2l6.1-6h3.6l-6.4 6.2 6.8 6.6h-3.8l-5.2-5.1-1.1 1.1v4H6.2V3.5z" fill="#20BEFF"/>
+            </svg>
+          </div>`;
+      }
+      const tier = (s.plan_tier || 'Normal').trim();
+      const low = tier.toLowerCase();
+      const cls = low.includes('+') ? 'proplus' : (low === 'pro' ? 'pro' : 'normal');
+      const label = low.includes('+') ? 'PRO+' : (low === 'pro' ? 'PRO' : 'NORMAL');
+      return `
+        <div class="acc-icon" title="Google Colab (${escapeHtml(tier)})">
+          <svg width="28" height="17" viewBox="0 0 36 22" fill="none" aria-hidden="true">
+            <path d="M11 4C6.58 4 3 7.58 3 12s3.58 8 8 8c2.2 0 4.2-.89 5.65-2.34l-2.3-2.3A4.75 4.75 0 1 1 14.35 8.64l2.3-2.3A7.95 7.95 0 0 0 11 4z" fill="#F9AB00"/>
+            <path d="M25 4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8-3.58-8-8-8zm0 12.75a4.75 4.75 0 1 1 0-9.5 4.75 4.75 0 0 1 0 9.5z" fill="#E8710A"/>
+          </svg>
+          <span class="acc-icon-tier ${cls}">${label}</span>
+        </div>`;
+    }
+
     function renderQuotaCell(s) {
       if (s.quota_error) {
         return `<div class="err-meta">${escapeHtml(s.quota_error)}</div>`;
+      }
+      if (!s.quota_synced_at && !s.is_demo) {
+        return `<span class="sub-meta">Syncing...</span>`;
       }
       if (s.provider === 'kaggle') {
         const limit = s.quota_limit || 30;
         const used = s.quota_used || 0;
         const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
         const barCls = pct >= 95 ? 'full' : pct >= 75 ? 'warn' : '';
+        const tierBadge = s.plan_tier
+          ? `<span class="tier-pill">${escapeHtml(s.plan_tier)}</span>`
+          : `<span class="tier-pill">${limit.toFixed(0)}h</span>`;
         const resetTxt = s.quota_reset_at
-          ? `Reset: ${new Date(s.quota_reset_at).toLocaleDateString()}`
-          : (s.quota_synced_at ? 'Synced' : 'Not synced yet');
+          ? `Resets ${new Date(s.quota_reset_at).toLocaleDateString()}`
+          : 'Weekly GPU quota';
         return `
-          <div class="mono"><b>${used.toFixed(1)} / ${limit.toFixed(0)}h</b> GPU</div>
+          <div class="mono"><b>${used.toFixed(1)}/${limit.toFixed(0)}h</b>${tierBadge}</div>
           <div class="quota-track"><div class="quota-fill ${barCls}" style="width:${pct}%"></div></div>
           <div class="sub-meta">${escapeHtml(resetTxt)}</div>`;
       }
-      // Colab CU balance + rate/hr
-      const cuText = s.quota_synced_at
-        ? `<b>${Number(s.quota_limit || 0).toFixed(2)} CU</b>`
-        : `<span class="sub-meta">Click Sync</span>`;
-      const rateText = s.cu_rate_hourly !== null && s.cu_rate_hourly !== undefined
-        ? `${Number(s.cu_rate_hourly).toFixed(2)} CU/hr`
-        : '';
+      const cu = Number(s.quota_limit || 0).toFixed(1);
+      const tier = (s.plan_tier || 'Normal').trim();
+      const low = tier.toLowerCase();
+      const tierCls = low.includes('+') ? 'proplus' : (low === 'pro' ? 'pro' : '');
+      const gpusTxt = (s.eligible_gpus || []).length ? `GPUs: ${s.eligible_gpus.join(', ')}` : '';
+      const rateTxt = (s.cu_rate_hourly && Number(s.cu_rate_hourly) > 0) ? `${Number(s.cu_rate_hourly).toFixed(2)} CU/hr` : '';
+      const subLine = [gpusTxt, rateTxt].filter(Boolean).join(' · ') || 'Compute units';
       return `
-        <div class="mono">${cuText}</div>
-        ${rateText ? `<div class="sub-meta">${escapeHtml(rateText)}</div>` : ''}`;
+        <div class="mono"><b>${cu} CU</b><span class="tier-pill ${tierCls}">${escapeHtml(tier)}</span></div>
+        <div class="sub-meta">${escapeHtml(subLine)}</div>`;
     }
 
     function renderAccounts() {
@@ -826,7 +879,7 @@
         if (accountFilter === 'free' && s.status !== 'free') return false;
         if (q) {
           const chipsText = (s.active_sessions || []).map(c => `${c.title} ${c.resource_type}`).join(' ');
-          if (!`${s.name} ${s.identity} ${s.provider} ${chipsText}`.toLowerCase().includes(q)) return false;
+          if (!`${s.name} ${s.account_code || ''} ${s.identity} ${s.provider} ${s.plan_tier || ''} ${chipsText}`.toLowerCase().includes(q)) return false;
         }
         return true;
       });
@@ -875,10 +928,15 @@
         return `
           <tr>
             <td>
-              <span class="provider-tag ${s.provider}">${s.provider}</span>
-              <span style="margin-left:8px; font-weight:700;">${escapeHtml(s.name)}</span>
+              <div class="acc-wrap">
+                ${renderProviderIcon(s)}
+                <div>
+                  <div class="acc-name">${escapeHtml(s.name)}</div>
+                  <div class="acc-code" title="Immutable account ID">${escapeHtml(s.account_code || '')}</div>
+                </div>
+              </div>
             </td>
-            <td class="mono">${escapeHtml(s.identity)}</td>
+            <td class="mono">${escapeHtml(s.provider)}:${escapeHtml(s.identity)}</td>
             <td>${renderQuotaCell(s)}</td>
             <td>
               <div style="margin-bottom:${chips || extExtra ? '4px' : '0'};">
