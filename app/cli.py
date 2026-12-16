@@ -123,7 +123,12 @@ def register_antigravity_mcp(mcp_url: str, config_path: Path = ANTIGRAVITY_MCP_P
 
 
 def _find_open_port(host: str, preferred: int) -> int:
-    for port in range(preferred, preferred + 20):
+    for port in range(preferred, preferred + 50):
+        # First check if anything is already accepting connections on localhost:port (catches Docker/WSL on Windows)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                continue
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
                 s.bind((host, port))
@@ -383,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     p_start = sub.add_parser("start", help="Launch Session Hub UI + auto-register Antigravity MCP (default).")
-    p_start.add_argument("--port", type=int, default=8000, help="Local port (default: 8000)")
+    p_start.add_argument("--port", type=int, default=8765, help="Local port (default: 8765)")
     p_start.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     p_start.add_argument("--user", default=None, help="Set your display name for MCP")
     p_start.add_argument("--app", action="store_true", help="Open UI in standalone desktop app window (Chrome/Edge --app)")
@@ -398,7 +403,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="Write or update Antigravity ~/.gemini/config/mcp_config.json.")
     p_mcp.add_argument("--user", default=None, help="Your display name")
     p_mcp.add_argument("--url", default=None, help="Custom Hub base URL (e.g. https://ubuntu22.tailxxxx.ts.net)")
-    p_mcp.add_argument("--port", type=int, default=8000, help="Local port when --url is omitted")
+    p_mcp.add_argument("--port", type=int, default=8765, help="Local port when --url is omitted")
     p_mcp.add_argument("--token", default=None, help="Custom HUB_ACCESS_TOKEN")
     p_mcp.set_defaults(func=cmd_mcp)
 
