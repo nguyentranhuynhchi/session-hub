@@ -295,28 +295,8 @@
   </style>
 </head>
 <body>
-  <!-- Sign-in View -->
-  <div id="authView" class="auth-shell" style="display:none;">
-    <div class="auth-card">
-      <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
-        <span class="brand-mark">HUB</span>
-        <span style="font-weight:700; font-size:15px;">Compute Console</span>
-      </div>
-      <div class="form-row">
-        <label>Access Token</label>
-        <input id="tokenInput" type="password" placeholder="HUB_ACCESS_TOKEN" onkeydown="if(event.key==='Enter')saveToken()" />
-      </div>
-      <div class="form-row">
-        <label>Your Name</label>
-        <input id="userInput" type="text" placeholder="e.g. nguyen" onkeydown="if(event.key==='Enter')saveToken()" />
-      </div>
-      <button class="btn primary" style="width:100%; justify-content:center;" onclick="saveToken()">Sign in</button>
-      <div id="authError" style="color:var(--red); font-size:12px; margin-top:10px;"></div>
-    </div>
-  </div>
-
   <!-- Console View -->
-  <div id="appView" style="display:none;">
+  <div id="appView">
     <header class="topnav">
       <div class="brand">
         <span class="brand-mark">HUB</span>
@@ -327,7 +307,6 @@
         <span id="liveToggle" class="live-ind" onclick="toggleLive()"><span id="liveDot" class="dot green"></span><span id="liveLabel">Live</span></span>
         <span id="navUserBadge" style="color:#d5dbdb; font-weight:600; cursor:pointer;" title="Click to change name" onclick="promptRenameUser()"></span>
         <button class="nav-btn" onclick="refreshAll(true)">Sync</button>
-        <button class="nav-btn" onclick="logout()">Sign out</button>
       </div>
     </header>
 
@@ -516,6 +495,7 @@
               <div class="seg" id="guideTabSeg">
                 <button class="active" onclick="switchGuideTab('colab', this)">Add Colab</button>
                 <button onclick="switchGuideTab('kaggle', this)">Add Kaggle</button>
+                <button onclick="switchGuideTab('pool', this)">Export / Import Pool</button>
               </div>
               <button class="btn primary" onclick="openAddModal()">+ Add account</button>
             </div>
@@ -589,6 +569,31 @@
                 Mở <code>kaggle.json</code> lấy <code>username</code> và <code>key</code> → bấm <b>+ Add account</b> → chọn <b>Kaggle</b> → điền vào và bấm <b>Add account</b>.
               </p>
               <img class="guide-img" src="/static/guides/kaggle_step3_json.png" alt="kaggle.json" onclick="openLightbox(this.src, 'Bước 3 · Lấy username và key từ file kaggle.json')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+          </div>
+
+          <div id="guide-panel-pool" class="step-list" style="display:none;">
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">1</span>
+                <h2 class="step-title">Export — Đóng gói danh sách tài khoản ra file .hubpack (đã mã hóa)</h2>
+              </div>
+              <p class="step-desc">
+                Vào mục <b>Accounts</b> → bấm <b>Export / Import</b> (hoặc từ <b>Dashboard → Actions → Export / Import pool</b>). Nhập mật khẩu chung của nhóm (tối thiểu 4 ký tự) vào ô <b>Pack password</b> rồi bấm <b>Export .hubpack</b> để tải file <code>team_pool.hubpack</code> gửi cho thành viên khác.
+              </p>
+              <img class="guide-img" src="/static/guides/pool_export.png" alt="Export .hubpack" onclick="openLightbox(this.src, 'Bước 1 · Nhập mật khẩu chung và bấm Export .hubpack')" />
+              <div class="img-hint">Click ảnh để phóng to</div>
+            </div>
+            <div class="step-card">
+              <div class="step-head">
+                <span class="step-num">2</span>
+                <h2 class="step-title">Import — Nạp toàn bộ tài khoản vào máy mới chỉ trong 1 click</h2>
+              </div>
+              <p class="step-desc">
+                Trên máy thành viên mới, mở <b>Export / Import</b> → nhập đúng <b>Pack password</b> đã thống nhất → bấm <b>Import .hubpack</b> và chọn file <code>team_pool.hubpack</code>. Hệ thống tự giải mã và nhập toàn bộ tài khoản Colab + Kaggle vào cụm, sau đó bấm <b>Sync all</b> để cập nhật quota.
+              </p>
+              <img class="guide-img" src="/static/guides/pool_import.png" alt="Import .hubpack" onclick="openLightbox(this.src, 'Bước 2 · Nhập mật khẩu và chọn file .hubpack để Import')" />
               <div class="img-hint">Click ảnh để phóng to</div>
             </div>
           </div>
@@ -707,59 +712,38 @@
     let liveEnabled = true;
     let liveTimer = null;
 
-    // Auto-unlock when launched by local `session-hub` CLI via URL hash `#token=...&user=...`
-    (function bootstrapHashAuth() {
+    // Optional display name bootstrap via URL hash `#user=...`
+    (function bootstrapHashUser() {
       if (!window.location.hash || window.location.hash.length < 2) return;
       const params = new URLSearchParams(window.location.hash.slice(1));
-      const t = params.get('token');
       const u = params.get('user');
-      if (t) localStorage.setItem('session_hub_token', t);
       if (u) localStorage.setItem('session_hub_user', u);
-      if (t || u) {
+      if (u || params.get('token')) {
         try { window.history.replaceState(null, '', window.location.pathname); } catch (_) {}
       }
     })();
 
-    function getToken() { return localStorage.getItem('session_hub_token') || ''; }
     function getUser() { return localStorage.getItem('session_hub_user') || ''; }
 
     function apiHeaders() {
-      const h = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken() };
+      const h = { 'Content-Type': 'application/json' };
       if (getUser()) h['X-Hub-User'] = getUser();
       return h;
     }
 
     async function apiFetch(path, opts = {}) {
       const res = await fetch(path, { ...opts, headers: { ...apiHeaders(), ...(opts.headers || {}) } });
-      if (res.status === 401) {
-        showAuth('Invalid token.');
-        throw new Error('Unauthorized');
-      }
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+      if (!res.ok) {
+        const d = data.detail;
+        const msg = Array.isArray(d) ? d.map(x => x.msg || JSON.stringify(x)).join('; ') : (d || ('HTTP ' + res.status));
+        throw new Error(msg);
+      }
       return data;
     }
 
     function escapeHtml(v) {
       return String(v ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
-    }
-
-    function showAuth(msg = '') {
-      document.getElementById('appView').style.display = 'none';
-      document.getElementById('authView').style.display = 'flex';
-      document.getElementById('authError').textContent = msg;
-      document.getElementById('userInput').value = getUser();
-      stopLive();
-    }
-
-    function saveToken() {
-      const t = document.getElementById('tokenInput').value.trim();
-      const u = document.getElementById('userInput').value.trim();
-      if (!t) return;
-      localStorage.setItem('session_hub_token', t);
-      if (u) localStorage.setItem('session_hub_user', u);
-      else localStorage.removeItem('session_hub_user');
-      initApp();
     }
 
     function promptRenameUser() {
@@ -773,24 +757,17 @@
       updateSetupSnippets();
     }
 
-    function logout() {
-      localStorage.removeItem('session_hub_token');
-      showAuth();
-    }
-
     async function initApp() {
-      if (!getToken()) { showAuth(); return; }
+      const u = getUser();
+      document.getElementById('navUserBadge').textContent = u ? '@' + u : '';
+      const setupIn = document.getElementById('setupNameInput');
+      if (setupIn) setupIn.value = u || '';
+      updateSetupSnippets();
       try {
         await refreshAll(false);
-        document.getElementById('authView').style.display = 'none';
-        document.getElementById('appView').style.display = 'block';
-        const u = getUser();
-        document.getElementById('navUserBadge').textContent = u ? '@' + u : '';
-        document.getElementById('setupNameInput').value = u || '';
-        updateSetupSnippets();
         startLive();
       } catch (err) {
-        if (err.message !== 'Unauthorized') showAuth(err.message);
+        console.error('Failed loading overview:', err);
       }
     }
 
@@ -815,7 +792,7 @@
       });
       if (view === 'setup') updateSetupSnippets();
       if (view === 'guide-accounts' && opts.guideTab) {
-        const idx = opts.guideTab === 'kaggle' ? 1 : 0;
+        const idx = opts.guideTab === 'kaggle' ? 1 : (opts.guideTab === 'pool' ? 2 : 0);
         const btn = document.querySelectorAll('#guideTabSeg button')[idx];
         if (btn) switchGuideTab(opts.guideTab, btn);
       }
@@ -995,12 +972,13 @@
       if (btn) btn.classList.add('active');
       document.getElementById('guide-panel-colab').style.display = tab === 'colab' ? 'flex' : 'none';
       document.getElementById('guide-panel-kaggle').style.display = tab === 'kaggle' ? 'flex' : 'none';
+      document.getElementById('guide-panel-pool').style.display = tab === 'pool' ? 'flex' : 'none';
     }
 
     function updateSetupSnippets() {
       const rawName = (document.getElementById('setupNameInput')?.value || '').trim();
       const userName = rawName ? encodeURIComponent(rawName) : 'yourname';
-      const mcpUrl = `${window.location.origin}/mcp?token=${getToken()}&user=${userName}`;
+      const mcpUrl = `${window.location.origin}/mcp?user=${userName}`;
       const jsonStr = JSON.stringify({ mcpServers: { 'session-hub': { url: mcpUrl } } }, null, 2);
       const promptStr = `Ghi đoạn cấu hình MCP sau vào file ~/.gemini/config/mcp_config.json giúp tôi để kết nối với session-hub:\n\n${jsonStr}`;
       const jsonBox = document.getElementById('setupJsonBox');

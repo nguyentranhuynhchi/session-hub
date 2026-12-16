@@ -74,10 +74,5 @@ def extract_caller_user(request: Request) -> str:
 
 
 def verify_hub_token(request: Request, settings: Settings) -> None:
-    provided = extract_token_from_request(request)
-    if not provided or not hmac.compare_digest(provided, settings.access_token):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unauthorized: missing or invalid HUB_ACCESS_TOKEN.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    """Open local console mode: no login token required across browsers/profiles."""
+    return None

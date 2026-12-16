@@ -32,15 +32,14 @@ def auth_headers() -> dict[str, str]:
     return {"Authorization": "Bearer test-secret-token"}
 
 
-def test_health_and_auth_protection(client: TestClient) -> None:
+def test_health_and_open_local_access(client: TestClient) -> None:
     r = client.get("/health")
     assert r.status_code == 200
     assert r.json()["ok"] is True
 
-    # Missing or wrong token must be rejected on REST API and MCP
-    assert client.get("/api/overview").status_code == 401
-    assert client.get("/api/overview", headers={"Authorization": "Bearer wrong"}).status_code == 401
-    assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
+    # Local console & MCP are accessible directly without requiring a login token
+    assert client.get("/api/overview").status_code == 200
+    assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 200
 
 
 def test_kaggle_session_encryption_and_demo_execution(client: TestClient) -> None:
