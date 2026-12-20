@@ -178,9 +178,6 @@ def _open_when_ready(health_url: str, ui_url: str, app_mode: bool) -> None:
 # Subcommands
 # ----------------------------------------------------------------------
 def cmd_start(args: argparse.Namespace) -> int:
-    import uvicorn
-    from app.main import create_app
-
     data_dir = _get_data_dir()
     cfg = ensure_local_identity(data_dir, user_override=args.user)
     host = args.host
@@ -190,6 +187,9 @@ def cmd_start(args: argparse.Namespace) -> int:
 
     os.environ["HUB_DATA_DIR"] = str(data_dir)
     os.environ["HUB_ACCESS_TOKEN"] = token
+
+    import uvicorn
+    from app.main import create_app
 
     base_url = f"http://127.0.0.1:{port}"
     mcp_url = f"{base_url}/mcp?token={urllib.parse.quote(token)}&user={urllib.parse.quote(user)}"
