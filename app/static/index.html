@@ -924,7 +924,7 @@
           ? `<div><span class="ext-badge">${s.external_active_count - s.running_jobs} active on Colab cloud</span></div>`
           : '';
 
-        const relBtn = s.running_jobs > 0 || s.status === 'busy'
+        const relBtn = s.running_jobs > 0 || s.status === 'busy' || (s.provider === 'colab' && (s.external_active_count || 0) > 0)
           ? `<button class="btn sm" onclick="releaseAccount('${escapeHtml(s.name)}')">Release</button>` : '';
 
         return `

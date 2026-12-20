@@ -58,6 +58,10 @@ def create_app(custom_settings: Settings | None = None, enable_poller: bool = Tr
         try:
             yield
         finally:
+            try:
+                await asyncio.to_thread(colab_runner.stop_all_active)
+            except Exception:
+                pass
             if enable_poller:
                 await poller.stop()
 
@@ -278,19 +282,48 @@ def create_app(custom_settings: Settings | None = None, enable_poller: bool = Tr
         if not target_s:
             raise HTTPException(status_code=404, detail=f"Session '{name}' not found.")
         rec = db.get_session_secret_record(target_s.name)
-        for j in db.list_jobs(session_name=target_s.name, limit=20):
-            if j.provider == "colab" and j.status in ("queued", "running"):
-                if not job_id or job_id == j.id:
-                    await asyncio.to_thread(colab_runner.stop_job, j.id, rec)
+        remote_notes: list[str] = []
+        jobs_to_cancel = [
+            j
+            for j in db.list_jobs(session_name=target_s.name, limit=25)
+            if j.status in ("queued", "running") and (not job_id or job_id == j.id)
+        ]
+
+        # Mark cancelled in DB FIRST to eliminate race conditions with worker threads
         cancelled = db.release_session(target_s.name, job_id=job_id)
-        if rec and target_s.provider == "colab" and rec.get("api_key") and not rec.get("is_demo"):
+
+        for j in jobs_to_cancel:
+            if j.provider == "colab":
+                _, note = await asyncio.to_thread(colab_runner.stop_job, j.id, rec)
+                remote_notes.append(f"{j.id}: {note}")
+            elif j.provider == "kaggle" and rec:
+                _, note = await asyncio.to_thread(kaggle_runner.stop_job, rec, j.id)
+                remote_notes.append(f"{j.id}: {note}")
+
+        unassigned_orphans = 0
+        if not job_id and rec and target_s.provider == "colab" and rec.get("api_key") and not rec.get("is_demo"):
+            unassigned_orphans, orphan_notes = await asyncio.to_thread(colab_runner.unassign_all_remote, rec)
+            remote_notes.extend(orphan_notes)
+
+        if rec and not rec.get("is_demo"):
             try:
-                await asyncio.to_thread(colab_runner.sync_live_quota, rec)
+                if target_s.provider == "colab" and rec.get("api_key"):
+                    await asyncio.to_thread(colab_runner.sync_live_quota, rec)
+                elif target_s.provider == "kaggle" and rec.get("api_key"):
+                    await asyncio.to_thread(kaggle_runner.sync_live_quota, rec)
             except Exception:
                 pass
+
         return GenericMessage(
-            message=f"Released session '{target_s.name}' (cancelled {cancelled} active job(s)).",
-            data={"cancelled_jobs": cancelled},
+            message=(
+                f"Released session '{target_s.name}' "
+                f"(cancelled {cancelled} job(s), unassigned {unassigned_orphans} remote Colab VM(s))."
+            ),
+            data={
+                "cancelled_jobs": cancelled,
+                "unassigned_remote_vms": unassigned_orphans,
+                "remote_notes": remote_notes,
+            },
         )
 
     # ------------------------------------------------------------------

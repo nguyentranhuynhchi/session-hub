@@ -69,12 +69,29 @@ def parse_kaggle_accelerator(
     if "P100" in norm:
         return "NvidiaTeslaP100", "Kaggle P100", True, False
     if "RTXPRO6000" in norm or "RTX6000" in norm:
-        return "RtxPro6000", "Kaggle RTX Pro 6000", True, False
+        return "NvidiaRtxPro6000", "Kaggle RTX Pro 6000", True, False
     if "L4" in norm:
         return "NvidiaL4x4", "Kaggle L4 x4", True, False
     if "T4" in norm or not norm or norm in ("GPU", "A100", "H100", "G4"):
         return "NvidiaTeslaT4", "Kaggle T4 x2", True, False
     return raw, f"Kaggle {raw}", True, False
+
+
+def _display_label_from_machine_shape(shape: str | None, enable_gpu: bool) -> str:
+    s = (shape or "").strip().lower()
+    if s in ("", "none"):
+        return "Kaggle T4 x2" if enable_gpu else "Kaggle CPU"
+    if "rtxpro6000" in s or "rtx6000" in s:
+        return "Kaggle RTX Pro 6000"
+    if "l4" in s:
+        return "Kaggle L4 x4"
+    if "p100" in s:
+        return "Kaggle P100"
+    if "t4" in s:
+        return "Kaggle T4 x2"
+    if "tpu" in s:
+        return "Kaggle TPU v3-8"
+    return f"Kaggle {shape}"
 
 
 def _kaggle_cli_cmd() -> list[str]:
@@ -157,8 +174,17 @@ class KaggleRunner:
         machine_shape, resource_label, eff_gpu, eff_tpu = parse_kaggle_accelerator(
             bool(job["enable_gpu"]), job.get("accelerator")
         )
-        if machine_shape == "RtxPro6000" and not comp_slug:
-            comp_slug = "generalist-gaming-agent"
+        eff_internet = bool(job["enable_internet"])
+        if machine_shape == "NvidiaRtxPro6000":
+            if not comp_slug:
+                comp_slug = "generalist-gaming-agent"
+            if eff_internet:
+                eff_internet = False
+                self.db.append_job_logs(
+                    job_id,
+                    "[kaggle note] Auto-disabled internet because NvidiaRtxPro6000 on "
+                    f"'{comp_slug}' requires enable_internet=false (attach code/data via dataset_sources).\n",
+                )
         self.db.update_job(job_id, resource_type=resource_label)
 
         metadata: dict[str, Any] = {
@@ -170,7 +196,7 @@ class KaggleRunner:
             "is_private": True,
             "enable_gpu": eff_gpu,
             "enable_tpu": eff_tpu,
-            "enable_internet": bool(job["enable_internet"]),
+            "enable_internet": eff_internet,
             "dataset_sources": dataset_sources,
             "competition_sources": [comp_slug] if comp_slug else [],
             "kernel_sources": [],
@@ -222,8 +248,89 @@ class KaggleRunner:
             )
             return False, combined or "kaggle kernels push failed", kernel_ref
 
-        self.db.update_job(job_id, status="queued", kernel_ref=kernel_ref)
-        return True, f"Pushed to Kaggle kernel {kernel_ref}", kernel_ref
+        # Verify actual assigned machineShape from Kaggle metadata so UI never shows a false GPU
+        verified_label = resource_label
+        try:
+            from kagglesdk import KaggleClient
+            from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+
+            sdk_kwargs: dict[str, Any] = (
+                {"api_token": api_key}
+                if api_key.startswith("KGAT_")
+                else {"username": username, "password": api_key}
+            )
+            with KaggleClient(**sdk_kwargs) as kaggle:
+                greq = ApiGetKernelRequest()
+                greq.user_name = username
+                greq.kernel_slug = kernel_slug
+                gresp = kaggle.kernels.kernels_api_client.get_kernel(greq)
+                actual_shape = getattr(gresp.metadata, "machine_shape", None)
+                actual_gpu = bool(getattr(gresp.metadata, "enable_gpu", eff_gpu))
+                verified_label = _display_label_from_machine_shape(actual_shape, actual_gpu)
+                self.db.append_job_logs(
+                    job_id,
+                    f"[kaggle verified] machineShape={actual_shape} enableGpu={actual_gpu} "
+                    f"enableInternet={getattr(gresp.metadata, 'enable_internet', eff_internet)}\n",
+                )
+        except Exception:
+            pass
+
+        self.db.update_job(
+            job_id,
+            status="queued",
+            kernel_ref=kernel_ref,
+            resource_type=verified_label,
+        )
+        return True, f"Pushed to Kaggle kernel {kernel_ref} ({verified_label})", kernel_ref
+
+    def stop_job(self, session_rec: dict[str, Any], job_id: str) -> tuple[bool, str]:
+        """Terminate a queued/running Kaggle kernel on the cloud via `delete_kernel` so it stops burning GPU quota."""
+        job = self.db.get_job_raw(job_id)
+        if not job:
+            return False, "Job not found"
+        if bool(session_rec.get("is_demo")):
+            return True, "Cancelled demo Kaggle job"
+
+        kernel_ref = str(job.get("kernel_ref") or "").strip()
+        if not kernel_ref or "/" not in kernel_ref:
+            return True, "No remote Kaggle kernel_ref to terminate"
+
+        username = str(session_rec["identity"]).strip()
+        api_key = str(session_rec.get("api_key") or "").strip()
+        if not api_key:
+            return False, f"Missing Kaggle API key to stop {kernel_ref}"
+
+        owner, slug = kernel_ref.split("/", 1)
+        try:
+            from kagglesdk import KaggleClient
+            from kagglesdk.kernels.types.kernels_api_service import ApiDeleteKernelRequest
+
+            sdk_kwargs: dict[str, Any] = (
+                {"api_token": api_key}
+                if api_key.startswith("KGAT_")
+                else {"username": username, "password": api_key}
+            )
+            with KaggleClient(**sdk_kwargs) as kaggle:
+                dreq = ApiDeleteKernelRequest()
+                dreq.user_name = owner
+                dreq.kernel_slug = slug
+                dresp = kaggle.kernels.kernels_api_client.delete_kernel(dreq)
+                err_msg = getattr(dresp, "error_message", None)
+                if err_msg:
+                    msg = f"Kaggle delete_kernel warning for {kernel_ref}: {err_msg}"
+                    self.db.append_job_logs(job_id, f"[kaggle cancel] {msg}\n")
+                    return False, msg
+
+            msg = f"Deleted Kaggle kernel {kernel_ref} to terminate remote execution"
+            self.db.append_job_logs(job_id, f"[kaggle cancel] {msg}\n")
+            return True, msg
+        except Exception as exc:
+            msg = (
+                f"Could not remote-stop Kaggle kernel {kernel_ref}: {exc}. "
+                f"Check https://www.kaggle.com/code/{kernel_ref}"
+            )
+            self.db.append_job_logs(job_id, f"[kaggle cancel warning] {msg}\n")
+            return False, msg
 
     def refresh_job_status(self, session_rec: dict[str, Any], job_id: str) -> str:
         job = self.db.get_job_raw(job_id)

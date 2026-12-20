@@ -14,7 +14,18 @@ from app.kaggle_runner import KaggleRunner
 from app.schemas import JobCreate
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "session-hub", "version": "1.0.0"}
+SERVER_INFO = {"name": "session-hub", "version": "1.1.0"}
+MCP_INSTRUCTIONS = (
+    "Session Hub manages multiple Kaggle and headless Google Colab accounts for remote GPU/CPU execution.\n"
+    "Key operational rules:\n"
+    "1. `session_name` accepts either the account's display name (e.g. 'AccLau', 'Dat') or its immutable `account_code` (e.g. 'colab-02', 'kaggle-03'). Omit `session_name` to auto-select the best available slot.\n"
+    "2. Kaggle RTX Pro 6000 (96 GB, `accelerator='NvidiaRtxPro6000'` or `'RtxPro6000'`) requires a competition-eligible account (e.g. `generalist-gaming-agent`) AND `enable_internet=false`. Session Hub automatically sets `enable_internet=false` and verifies `machineShape` after push; pass datasets/code/weights via `dataset_sources` when internet is disabled.\n"
+    "3. Headless Colab runs destroy the VM immediately upon script exit: save checkpoints/artifacts to external storage (Google Drive, GitHub, HuggingFace) inside your script. `download_job_outputs` fetches saved files from Kaggle kernels.\n"
+    "4. To stream child command output (e.g. `train.py`) live into `get_job_logs` on Colab, run it with `subprocess.Popen(..., stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)` and `print(line, end='', flush=True)`.\n"
+    "5. If Colab returns HTTP 503 for `A100` or `L4`, fall back to `L4`/`T4` or another free account.\n"
+    "6. `cancel_or_release_session` truly stops remote compute: deletes the remote Kaggle kernel (`delete_kernel`) and unassigns remote Colab VMs (`/tun/m/unassign`, including orphan cloud VMs when `job_id` is omitted).\n"
+    "7. Call `sync_accounts` whenever you need an immediate live refresh of quotas, active Colab VMs, or newly joined Kaggle competitions."
+)
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -165,20 +176,35 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "cancel_or_release_session",
-        "description": "Mark active job(s) cancelled and release a busy session lock back to free.",
+        "description": (
+            "Terminate active remote session(s) on Kaggle (deletes the remote kernel so GPU quota stops burning) "
+            "or Colab (stops local CLI + unassigns remote Colab VMs via /tun/m/unassign, including orphan VMs when job_id is omitted) "
+            "and release the account slot back to free."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "session_name": {"type": "string"},
-                "job_id": {"type": "string", "description": "Optional specific job ID to cancel."},
+                "session_name": {"type": "string", "description": "Account display name or account_code (e.g. 'colab-02', 'kaggle-01')."},
+                "job_id": {"type": "string", "description": "Optional specific job ID to cancel. Omit to stop all jobs and orphan cloud VMs on this account."},
             },
             "required": ["session_name"],
         },
     },
     {
-        "name": "get_colab_adc_help",
-        "description": "Get the one-time gcloud ADC login command needed to generate application_default_credentials.json for adding a headless Colab account.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "name": "sync_accounts",
+        "description": (
+            "Immediately sync live quotas, eligible GPUs, active remote Colab VMs, and Kaggle competition eligibility "
+            "for one account or the entire pool."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_name": {
+                    "type": "string",
+                    "description": "Optional account name or account_code. Omit to sync all accounts.",
+                },
+            },
+        },
     },
 ]
 
@@ -229,6 +255,7 @@ class MCPHandler:
                         "protocolVersion": MCP_PROTOCOL_VERSION,
                         "capabilities": {"tools": {"listChanged": False}},
                         "serverInfo": SERVER_INFO,
+                        "instructions": MCP_INSTRUCTIONS,
                     },
                 },
                 sid,
@@ -465,33 +492,79 @@ class MCPHandler:
 
         if name == "cancel_or_release_session":
             sname = str(args["session_name"])
+            target_job_id = args.get("job_id")
             target_s = self.db.get_session(sname)
             if not target_s:
                 raise ValueError(f"Session '{sname}' not found.")
             rec = self.db.get_session_secret_record(target_s.name)
-            for j in self.db.list_jobs(session_name=target_s.name, limit=20):
-                if j.provider == "colab" and j.status in ("queued", "running"):
-                    if not args.get("job_id") or args.get("job_id") == j.id:
-                        await asyncio.to_thread(self.colab_runner.stop_job, j.id, rec)
-            cancelled = self.db.release_session(target_s.name, job_id=args.get("job_id"))
-            if rec and target_s.provider == "colab" and rec.get("api_key") and not rec.get("is_demo"):
+            jobs_to_cancel = [
+                j
+                for j in self.db.list_jobs(session_name=target_s.name, limit=25)
+                if j.status in ("queued", "running") and (not target_job_id or target_job_id == j.id)
+            ]
+
+            # Mark cancelled in DB FIRST so worker threads never race and overwrite status to 'error'
+            cancelled = self.db.release_session(target_s.name, job_id=target_job_id)
+            remote_notes: list[str] = []
+            for j in jobs_to_cancel:
+                if j.provider == "colab":
+                    _, note = await asyncio.to_thread(self.colab_runner.stop_job, j.id, rec)
+                    remote_notes.append(f"{j.id}: {note}")
+                elif j.provider == "kaggle" and rec:
+                    _, note = await asyncio.to_thread(self.kaggle_runner.stop_job, rec, j.id)
+                    remote_notes.append(f"{j.id}: {note}")
+
+            unassigned_orphans = 0
+            if not target_job_id and rec and target_s.provider == "colab" and rec.get("api_key") and not rec.get("is_demo"):
+                unassigned_orphans, orphan_notes = await asyncio.to_thread(
+                    self.colab_runner.unassign_all_remote, rec
+                )
+                remote_notes.extend(orphan_notes)
+
+            if rec and not rec.get("is_demo"):
                 try:
-                    await asyncio.to_thread(self.colab_runner.sync_live_quota, rec)
+                    if target_s.provider == "colab" and rec.get("api_key"):
+                        await asyncio.to_thread(self.colab_runner.sync_live_quota, rec)
+                    elif target_s.provider == "kaggle" and rec.get("api_key"):
+                        await asyncio.to_thread(self.kaggle_runner.sync_live_quota, rec)
                 except Exception:
                     pass
+
             return {
                 "ok": True,
                 "session_name": target_s.name,
                 "account_code": target_s.account_code,
                 "cancelled_jobs": cancelled,
+                "unassigned_remote_vms": unassigned_orphans,
+                "remote_notes": remote_notes,
                 "session": self.db.get_session(target_s.name).model_dump(),  # type: ignore[union-attr]
             }
 
-        if name == "get_colab_adc_help":
+        if name == "sync_accounts":
+            sname = args.get("session_name")
+            targets = [self.db.get_session(str(sname))] if sname else self.db.list_sessions()
+            results: list[dict[str, Any]] = []
+            for s in targets:
+                if not s:
+                    raise ValueError(f"Session '{sname}' not found.")
+                if s.is_demo:
+                    results.append({"name": s.name, "account_code": s.account_code, "ok": True, "detail": "demo"})
+                    continue
+                rec = self.db.get_session_secret_record(s.name)
+                if not rec:
+                    continue
+                if rec["provider"] == "kaggle":
+                    ok, detail = await asyncio.to_thread(self.kaggle_runner.sync_live_quota, rec)
+                elif rec["provider"] == "colab" and rec.get("api_key"):
+                    ok, detail = await asyncio.to_thread(self.colab_runner.sync_live_quota, rec)
+                else:
+                    ok, detail = True, "skipped"
+                results.append({"name": s.name, "account_code": s.account_code, "ok": ok, "detail": detail})
             return {
-                "command": ADC_LOGIN_COMMAND,
-                "adc_file_windows": "%APPDATA%\\gcloud\\application_default_credentials.json",
-                "adc_file_linux_mac": "~/.config/gcloud/application_default_credentials.json",
+                "ok": True,
+                "synced": len(results),
+                "results": results,
+                "sessions": [s.model_dump() for s in self.db.list_sessions()],
             }
 
         raise ValueError(f"Unknown tool: {name}")

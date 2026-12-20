@@ -816,10 +816,12 @@ class HubDatabase:
                     "UPDATE jobs SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE session_name = ? AND status IN ('queued', 'running')",
                     (now, now, session_name),
                 )
-            conn.execute(
-                "UPDATE sessions SET status = 'free', updated_at = ? WHERE name = ? AND status = 'busy'",
-                (now, session_name),
-            )
+            active_left = len(self._active_job_rows(conn, session_name))
+            if active_left == 0:
+                conn.execute(
+                    "UPDATE sessions SET status = 'free', updated_at = ? WHERE name = ? AND status = 'busy'",
+                    (now, session_name),
+                )
             return cur.rowcount
 
     def compute_user_stats(self) -> list[UserUsageStat]:

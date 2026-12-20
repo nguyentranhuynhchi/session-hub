@@ -236,37 +236,193 @@ class ColabADCRunner:
             except Exception:
                 pass
 
-    def stop_job(self, job_id: str, session_rec: dict[str, Any] | None = None) -> bool:
+    def _refresh_adc_token(self, adc_json: str) -> str:
+        from google.auth.transport.requests import Request as GoogleAuthRequest
+        from google.oauth2.credentials import Credentials
+
+        creds = Credentials.from_authorized_user_info(json.loads(adc_json))
+        creds.refresh(GoogleAuthRequest())
+        return str(creds.token)
+
+    def _list_remote_assignments(self, access_token: str) -> list[dict[str, Any]]:
+        import urllib.request
+
+        req = urllib.request.Request(
+            "https://colab.research.google.com/tun/m/assignments?authuser=0",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json",
+                "X-Colab-Client-Agent": "colab-cli",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8")
+        if raw.startswith(")]}'"):
+            raw = raw.split("\n", 1)[1]
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("assignments"), list):
+            return [a for a in data["assignments"] if isinstance(a, dict)]
+        return []
+
+    def _unassign_remote_endpoint(self, access_token: str, endpoint: str) -> tuple[bool, str]:
+        import urllib.parse
+        import urllib.request
+
+        safe_ep = urllib.parse.quote(endpoint, safe="")
+        url = f"https://colab.research.google.com/tun/m/unassign/{safe_ep}?authuser=0"
+        base_headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "X-Colab-Client-Agent": "colab-cli",
+        }
+        try:
+            get_req = urllib.request.Request(url, headers=base_headers, method="GET")
+            with urllib.request.urlopen(get_req, timeout=15) as gresp:
+                graw = gresp.read().decode("utf-8")
+            if graw.startswith(")]}'"):
+                graw = graw.split("\n", 1)[1]
+            gdata = json.loads(graw) if graw.strip() else {}
+            xsrf_token = str(gdata.get("token") or "")
+
+            post_headers = dict(base_headers)
+            if xsrf_token:
+                post_headers["X-Goog-Colab-Token"] = xsrf_token
+            post_req = urllib.request.Request(url, data=b"", headers=post_headers, method="POST")
+            with urllib.request.urlopen(post_req, timeout=15) as presp:
+                presp.read()
+            return True, f"Unassigned Colab VM {endpoint}"
+        except Exception as exc:
+            return False, f"Failed unassigning Colab VM {endpoint}: {exc}"
+
+    def _extract_endpoint_from_state(self, state_file: Path, job_id: str) -> str | None:
+        if not state_file.exists():
+            return None
+        try:
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        sessions = data.get("sessions") if isinstance(data, dict) else None
+        if isinstance(sessions, dict):
+            entry = sessions.get(job_id)
+            if isinstance(entry, dict) and entry.get("endpoint"):
+                return str(entry["endpoint"])
+            for v in sessions.values():
+                if isinstance(v, dict) and v.get("endpoint"):
+                    return str(v["endpoint"])
+        return None
+
+    def unassign_all_remote(self, session_rec: dict[str, Any]) -> tuple[int, list[str]]:
+        """Force-unassign every live Colab VM on this Google account (including orphan/external runtimes)."""
+        if bool(session_rec.get("is_demo")):
+            return 0, []
+        adc_json = str(session_rec.get("api_key") or "").strip()
+        if not adc_json:
+            return 0, []
+        details: list[str] = []
+        unassigned = 0
+        try:
+            token = self._refresh_adc_token(adc_json)
+            assignments = self._list_remote_assignments(token)
+            for a in assignments:
+                ep = str(a.get("endpoint") or "").strip()
+                if not ep:
+                    continue
+                ok, msg = self._unassign_remote_endpoint(token, ep)
+                details.append(msg)
+                if ok:
+                    unassigned += 1
+        except Exception as exc:
+            details.append(f"Failed listing/unassigning remote Colab VMs: {exc}")
+        return unassigned, details
+
+    def stop_job(self, job_id: str, session_rec: dict[str, Any] | None = None) -> tuple[bool, str]:
+        """Cancel a Colab job cleanly: mark cancelled first, stop remote VM (CLI + direct unassign), then terminate local proc."""
+        # Mark cancelled in DB BEFORE terminating subprocess so worker thread never overwrites status to 'error'
+        self.db.update_job(job_id, status="cancelled")
+
+        notes: list[str] = []
         stopped = False
+        state_file = self.settings.jobs_dir / job_id / "colab_sessions.json"
+        known_endpoint = self._extract_endpoint_from_state(state_file, job_id)
+
         with self._procs_lock:
             proc = self._active_procs.pop(job_id, None)
         if proc and proc.poll() is None:
             try:
                 proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
                 stopped = True
+                notes.append("terminated local colab_cli process")
             except OSError:
                 pass
-        # Also instruct Google Colab backend to stop the remote VM so it stops burning CU immediately
-        state_file = self.settings.jobs_dir / job_id / "colab_sessions.json"
-        if session_rec and state_file.exists():
+
+        if session_rec and not bool(session_rec.get("is_demo")):
             adc_json = str(session_rec.get("api_key") or "").strip()
             if adc_json:
+                # 1. Try `colab stop -s <job_id>` if state file exists
+                if state_file.exists():
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="colab_stop_") as tmp_cfg:
+                            env, _ = _build_colab_env(adc_json, Path(tmp_cfg))
+                            sp = subprocess.run(
+                                _colab_cli_cmd()
+                                + ["--auth", "adc", "--config", str(state_file), "stop", "-s", job_id],
+                                env=env,
+                                capture_output=True,
+                                text=True,
+                                timeout=25,
+                                check=False,
+                            )
+                            if sp.returncode == 0:
+                                stopped = True
+                                notes.append("colab stop succeeded")
+                    except Exception:
+                        pass
+
+                # 2. Directly verify & unassign the known endpoint via Google Colab `/tun/m/unassign` API
                 try:
-                    with tempfile.TemporaryDirectory(prefix="colab_stop_") as tmp_cfg:
-                        env, _ = _build_colab_env(adc_json, Path(tmp_cfg))
-                        subprocess.run(
-                            _colab_cli_cmd()
-                            + ["--auth", "adc", "--config", str(state_file), "stop", "-s", job_id],
-                            env=env,
-                            capture_output=True,
-                            text=True,
-                            timeout=25,
-                            check=False,
-                        )
-                        stopped = True
-                except Exception:
-                    pass
-        return stopped
+                    token = self._refresh_adc_token(adc_json)
+                    live_eps = {
+                        str(a.get("endpoint") or "")
+                        for a in self._list_remote_assignments(token)
+                        if a.get("endpoint")
+                    }
+                    if known_endpoint and known_endpoint in live_eps:
+                        ok, umsg = self._unassign_remote_endpoint(token, known_endpoint)
+                        notes.append(umsg)
+                        if ok:
+                            stopped = True
+                    elif not known_endpoint and len(live_eps) == 1:
+                        # Safe fallback: if state file wasn't written yet and this account has exactly 1 VM
+                        only_ep = next(iter(live_eps))
+                        ok, umsg = self._unassign_remote_endpoint(token, only_ep)
+                        notes.append(umsg)
+                        if ok:
+                            stopped = True
+                except Exception as exc:
+                    notes.append(f"remote unassign check warning: {exc}")
+
+        detail = "; ".join(notes) if notes else "cancelled"
+        self.db.append_job_logs(job_id, f"\n[colab cancel] {detail}\n")
+        return stopped, detail
+
+    def stop_all_active(self) -> int:
+        """Best-effort cleanup of all running Colab jobs on server shutdown so no VMs are orphaned."""
+        with self._procs_lock:
+            active_ids = list(self._active_procs.keys())
+        stopped_count = 0
+        for job_id in active_ids:
+            job = self.db.get_job(job_id)
+            rec = self.db.get_session_secret_record(job.session_name) if job else None
+            try:
+                self.stop_job(job_id, rec)
+                stopped_count += 1
+            except Exception:
+                pass
+        return stopped_count
 
     def check_usage(self, session_rec: dict[str, Any]) -> tuple[bool, str]:
         adc_json = str(session_rec.get("api_key") or "").strip()

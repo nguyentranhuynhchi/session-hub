@@ -215,7 +215,9 @@ def test_mcp_streamable_http_flow_and_queue_alert(client: TestClient) -> None:
     )
     assert tools_res.status_code == 200
     tool_names = {t["name"] for t in tools_res.json()["result"]["tools"]}
-    assert {"list_sessions", "run_on_session", "get_job_logs", "download_job_outputs"}.issubset(tool_names)
+    assert {"list_sessions", "run_on_session", "get_job_logs", "download_job_outputs", "sync_accounts", "cancel_or_release_session"}.issubset(tool_names)
+    assert "instructions" in init.json()["result"]
+    assert "NvidiaRtxPro6000" in init.json()["result"]["instructions"]
 
     # 4. MCP tools/call -> list_sessions (verify red queue alert appears!)
     list_res = client.post(
@@ -257,10 +259,27 @@ def test_mcp_streamable_http_flow_and_queue_alert(client: TestClient) -> None:
     assert run_payload["job"]["submitted_by"] == "nguyen"
     assert run_payload["job"]["resource_type"] == "Kaggle RTX Pro 6000"
     from app.kaggle_runner import parse_kaggle_accelerator
-    assert parse_kaggle_accelerator(True, "RtxPro6000") == ("RtxPro6000", "Kaggle RTX Pro 6000", True, False)
+    assert parse_kaggle_accelerator(True, "RtxPro6000") == ("NvidiaRtxPro6000", "Kaggle RTX Pro 6000", True, False)
+    assert parse_kaggle_accelerator(True, "NvidiaRtxPro6000") == ("NvidiaRtxPro6000", "Kaggle RTX Pro 6000", True, False)
     assert parse_kaggle_accelerator(True, "L4x4") == ("NvidiaL4x4", "Kaggle L4 x4", True, False)
     assert parse_kaggle_accelerator(True, None) == ("NvidiaTeslaT4", "Kaggle T4 x2", True, False)
     assert parse_kaggle_accelerator(False, None) == (None, "Kaggle CPU", False, False)
+
+    # 5b. MCP tools/call -> sync_accounts
+    sync_res = client.post(
+        "/mcp",
+        headers=auth_headers(),
+        json={
+            "jsonrpc": "2.0",
+            "id": 45,
+            "method": "tools/call",
+            "params": {"name": "sync_accounts", "arguments": {}},
+        },
+    )
+    assert sync_res.status_code == 200
+    sync_payload = json.loads(sync_res.json()["result"]["content"][0]["text"])
+    assert sync_payload["ok"] is True
+    assert sync_payload["synced"] == 4
     job_id = run_payload["job"]["id"]
 
     # 6. Verify /api/users/stats tracks per-user usage & resources
