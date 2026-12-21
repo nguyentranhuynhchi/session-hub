@@ -53,7 +53,7 @@ pip install --upgrade git+https://github.com/nguyentranhuynhchi/session-hub.git
 | **`session-hub mcp`** | Ghi hoặc cập nhật lại file `~/.gemini/config/mcp_config.json` của Antigravity (khi muốn đổi `--user` hoặc trỏ sang Server chung). | `session-hub mcp --user quan`<br>`session-hub mcp --url https://ubuntu22.tailxxxx.ts.net --token <TOKEN> --user quan` |
 | **`session-hub export`** | Xuất toàn bộ tài khoản Kaggle/Colab đã add ra 1 file `.hubpack` mã hóa bằng mật khẩu để chia sẻ nội bộ nhóm. | `session-hub export team_pool.hubpack` |
 | **`session-hub import`** | Nạp nhanh toàn bộ tài khoản từ file `.hubpack` của nhóm vào máy mới trong 3 giây. | `session-hub import team_pool.hubpack --overwrite` |
-| **`session-hub run`** | Đẩy trực tiếp 1 script Python lên tài khoản Kaggle hoặc Colab rảnh ngay từ terminal (không cần mở Antigravity). | `session-hub run train.py --provider colab --gpu T4`<br>`session-hub run train.py -s kaggle-01 --gpu CPU` |
+| **`session-hub run`** | Đẩy trực tiếp 1 script Python lên tài khoản Kaggle hoặc Colab rảnh ngay từ terminal (hỗ trợ gắn dataset, tắt mạng cho RTX Pro 6000 và tự đóng gói repo hiện tại qua `--repo`). | `session-hub run train.py --provider colab --gpu T4`<br>`session-hub run run.py -s acc_1 --gpu RtxPro6000 --no-internet -d nguyntrnhunhch/myoseg-full-data --repo ./MyoSeg` |
 
 Xem đầy đủ tùy chọn của từng lệnh bằng `--help`:
 ```bash
@@ -72,7 +72,7 @@ Sau khi chạy `session-hub` (hoặc `session-hub mcp`), Antigravity tự độn
 | :--- | :--- |
 | `list_sessions` | Liệt kê tất cả tài khoản Kaggle & Colab, trạng thái, quota/CU, số slot đang dùng và cảnh báo queue. |
 | `get_session_status` | Xem chi tiết trạng thái & các phiên gần đây của 1 tài khoản cụ thể. |
-| `run_on_session` | Đẩy script Python lên tài khoản chỉ định (hoặc tự chọn tài khoản đang rảnh), hỗ trợ chọn loại GPU (`T4`, `L4`, `A100`, `H100`, `CPU`...). |
+| `run_on_session` | Đẩy script Python lên tài khoản chỉ định (hoặc tự chọn tài khoản rảnh); hỗ trợ chọn GPU (`T4`, `L4`, `A100`, `H100`, `RtxPro6000`, `CPU`), đọc file từ đĩa (`script_path`), tự đóng gói & nhúng repo local (`repo_path`, `repo_exclude` → giải nén vào `SESSION_HUB_REPO_DIR`), gắn `dataset_sources` và tắt mạng (`enable_internet=false`) cho Kaggle RTX Pro 6000. |
 | `list_jobs` | Liệt kê các phiên đang chạy / gần đây. |
 | `get_job_logs` | Đồng bộ trạng thái mới nhất và đọc log stdout/stderr của 1 job. |
 | `download_job_outputs` | Tải file kết quả từ Kaggle (hoặc liệt kê output Colab) kèm xem trước các file JSON/text nhỏ. |
