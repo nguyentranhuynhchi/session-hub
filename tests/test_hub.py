@@ -443,4 +443,99 @@ def test_encrypted_pool_export_import_and_mcp_config_merge(client: TestClient, t
     assert merged["mcpServers"]["session-hub"]["url"] == "http://127.0.0.1:8000/mcp?token=abc&user=quan"
 
 
+def test_script_path_repo_bundling_and_cli_flags(client: TestClient, tmp_path: Path) -> None:
+    import subprocess
+    import sys
+    from app.bundler import resolve_job_script
+    from app.cli import build_parser
+
+    # Build a tiny fake repo with both source files and excluded junk (.git, .pth)
+    repo = tmp_path / "mini_repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (repo / "checkpoints").mkdir()
+    (repo / "pkg" / "helper.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (repo / ".git" / "config").write_text("secret", encoding="utf-8")
+    (repo / "checkpoints" / "big.pth").write_bytes(b"0" * 1024)
+
+    entry = tmp_path / "run_local.py"
+    entry.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "from pkg.helper import VALUE\n"
+        "assert not Path('.git').exists()\n"
+        "assert not Path('checkpoints').exists()\n"
+        "print(f'BUNDLED_OK={VALUE} DIR={os.environ[\"SESSION_HUB_REPO_DIR\"]}')\n",
+        encoding="utf-8",
+    )
+
+    bundled_code, fname = resolve_job_script(
+        code="",
+        script_path=str(entry),
+        filename="train.py",
+        repo_path=str(repo),
+    )
+    assert fname == "run_local.py"
+    assert "_sh_extract_embedded_repo" in bundled_code
+
+    # Execute the generated self-extracting script in a fresh working dir
+    exec_dir = tmp_path / "exec_sandbox"
+    exec_dir.mkdir()
+    bundled_script = exec_dir / "bundled.py"
+    bundled_script.write_text(bundled_code, encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(bundled_script)], cwd=str(exec_dir), capture_output=True, text=True, check=True)
+    assert "BUNDLED_OK=42" in proc.stdout
+
+    # Verify MCP run_on_session accepts script_path + repo_path without inline code
+    assert client.post("/api/demo/seed", headers=auth_headers()).status_code == 200
+    mcp_res = client.post(
+        "/mcp",
+        headers=auth_headers(),
+        json={
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "run_on_session",
+                "arguments": {
+                    "provider": "kaggle",
+                    "title": "offline-repo-run",
+                    "accelerator": "NvidiaRtxPro6000",
+                    "enable_internet": False,
+                    "dataset_sources": ["nguyntrnhunhch/myoseg-full-data"],
+                    "script_path": str(entry),
+                    "repo_path": str(repo),
+                },
+            },
+        },
+    )
+    assert mcp_res.status_code == 200
+    run_payload = json.loads(mcp_res.json()["result"]["content"][0]["text"])
+    assert run_payload["ok"] is True
+    assert run_payload["job"]["filename"] == "run_local.py"
+    assert run_payload["job"]["resource_type"] == "Kaggle RTX Pro 6000"
+
+    # Verify CLI parser supports --dataset, --no-internet, --repo
+    parser = build_parser()
+    parsed = parser.parse_args(
+        [
+            "run",
+            str(entry),
+            "--gpu",
+            "NvidiaRtxPro6000",
+            "--dataset",
+            "nguyntrnhunhch/myoseg-full-data",
+            "--dataset",
+            "owner/other-ds",
+            "--no-internet",
+            "--repo",
+            str(repo),
+        ]
+    )
+    assert parsed.dataset == ["nguyntrnhunhch/myoseg-full-data", "owner/other-ds"]
+    assert parsed.no_internet is True
+    assert parsed.repo == str(repo)
+
+
+
 

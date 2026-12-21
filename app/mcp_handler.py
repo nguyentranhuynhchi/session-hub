@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from app.bundler import resolve_job_script
 from app.colab_bridge import build_colab_snippet
 from app.colab_runner import ADC_LOGIN_COMMAND, ColabADCRunner
 from app.config import Settings
@@ -19,12 +20,13 @@ MCP_INSTRUCTIONS = (
     "Session Hub manages multiple Kaggle and headless Google Colab accounts for remote GPU/CPU execution.\n"
     "Key operational rules:\n"
     "1. `session_name` accepts either the account's display name (e.g. 'AccLau', 'Dat') or its immutable `account_code` (e.g. 'colab-02', 'kaggle-03'). Omit `session_name` to auto-select the best available slot.\n"
-    "2. Kaggle RTX Pro 6000 (96 GB, `accelerator='NvidiaRtxPro6000'` or `'RtxPro6000'`) requires a competition-eligible account (e.g. `generalist-gaming-agent`) AND `enable_internet=false`. Session Hub automatically sets `enable_internet=false` and verifies `machineShape` after push; pass datasets/code/weights via `dataset_sources` when internet is disabled.\n"
-    "3. Headless Colab runs launch detached inside the remote VM (`colab new` + `nohup` wrapper) so they SURVIVE laptop sleep, temporary network drops, and Session Hub restarts — on reconnect, `get_job_logs` and the poller automatically re-attach to the live VM and pull missed logs, then shut down the VM once the script finishes. Always save checkpoints/artifacts to external storage (Google Drive, GitHub, HuggingFace) inside your script because the VM is destroyed after completion. `download_job_outputs` fetches saved files from Kaggle kernels.\n"
-    "4. Both stdout and stderr (including child `subprocess.run` commands) are captured live into the remote log file and streamed incrementally into `get_job_logs`.\n"
-    "5. If Colab returns HTTP 503 for `A100` or `L4`, fall back to `L4`/`T4` or another free account.\n"
-    "6. `cancel_or_release_session` truly stops remote compute: deletes the remote Kaggle kernel (`delete_kernel`) and unassigns remote Colab VMs (`/tun/m/unassign`, including orphan cloud VMs when `job_id` is omitted).\n"
-    "7. Call `sync_accounts` whenever you need an immediate live refresh of quotas, active Colab VMs, or newly joined Kaggle competitions."
+    "2. Kaggle RTX Pro 6000 (96 GB, `accelerator='NvidiaRtxPro6000'` or `'RtxPro6000'`) requires a competition-eligible account (e.g. `generalist-gaming-agent`) AND `enable_internet=false`. Session Hub automatically sets `enable_internet=false` and verifies `machineShape` after push; pass datasets/weights via `dataset_sources` and bundle local code with `repo_path` + `script_path`.\n"
+    "3. You can pass `script_path` (local `.py` file on disk) instead of pasting large inline `code`, and pass `repo_path` (local repo folder) to auto-zip & embed the current repo (~50-200 KB, skipping `.git`/weights/data) so it extracts into `SESSION_HUB_REPO_DIR` (`/_repo`, auto-added to `sys.path` and `cwd`) before your script runs — works on both offline Kaggle RTX Pro 6000 and Colab.\n"
+    "4. Headless Colab runs launch detached inside the remote VM (`colab new` + `nohup` wrapper) so they SURVIVE laptop sleep, temporary network drops, and Session Hub restarts — on reconnect, `get_job_logs` and the poller automatically re-attach to the live VM and pull missed logs, then shut down the VM once the script finishes. Always save checkpoints/artifacts to external storage (Google Drive, GitHub, HuggingFace) inside your script because the VM is destroyed after completion. `download_job_outputs` fetches saved files from Kaggle kernels.\n"
+    "5. Both stdout and stderr (including child `subprocess.run` commands) are captured live into the remote log file and streamed incrementally into `get_job_logs`.\n"
+    "6. If Colab returns HTTP 503 for `A100` or `L4`, fall back to `L4`/`T4` or another free account.\n"
+    "7. `cancel_or_release_session` truly stops remote compute: deletes the remote Kaggle kernel (`delete_kernel`) and unassigns remote Colab VMs (`/tun/m/unassign`, including orphan cloud VMs when `job_id` is omitted).\n"
+    "8. Call `sync_accounts` whenever you need an immediate live refresh of quotas, active Colab VMs, or newly joined Kaggle competitions."
 )
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -77,7 +79,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "Full Python script source code to execute.",
+                    "description": "Inline Python script source code to execute. Optional if script_path is provided.",
+                },
+                "script_path": {
+                    "type": "string",
+                    "description": "Local filesystem path to a .py script to read directly from disk (avoids pasting large scripts into MCP JSON).",
+                },
+                "repo_path": {
+                    "type": "string",
+                    "description": "Optional local project/repo directory to zip & embed into the script (auto-excludes .git/weights/data, extracts to SESSION_HUB_REPO_DIR and sets cwd + sys.path). Ideal for offline Kaggle RTX Pro 6000 or testing uncommitted local code on Colab.",
+                },
+                "repo_exclude": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional extra glob patterns to exclude when bundling repo_path.",
                 },
                 "session_name": {
                     "type": "string",
@@ -126,7 +141,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Optional list of Kaggle dataset slugs (owner/dataset).",
                 },
             },
-            "required": ["code"],
         },
     },
     {
@@ -379,12 +393,20 @@ class MCPHandler:
                     "Open the Colab notebook and run the worker cell first."
                 )
 
+            resolved_code, resolved_filename = resolve_job_script(
+                code=req.code,
+                script_path=req.script_path,
+                filename=req.filename,
+                repo_path=req.repo_path,
+                repo_exclude=req.repo_exclude,
+            )
+
             job = self.db.create_job(
                 session_name=target.name,
                 provider=target.provider,
                 title=req.title,
-                filename=req.filename,
-                code=req.code,
+                filename=resolved_filename,
+                code=resolved_code,
                 command=req.command,
                 enable_gpu=req.enable_gpu,
                 enable_internet=req.enable_internet,

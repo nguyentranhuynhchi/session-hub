@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.bundler import resolve_job_script
 from app.colab_bridge import build_colab_snippet, complete_colab_job
 from app.colab_oauth import ColabOAuthManager
 from app.colab_runner import ADC_LOGIN_COMMAND, ColabADCRunner, validate_adc_json
@@ -375,12 +376,23 @@ def create_app(custom_settings: Settings | None = None, enable_poller: bool = Tr
                 detail=f"Colab session '{target.name}' is stale (offline). Start its Colab worker cell first.",
             )
 
+        try:
+            resolved_code, resolved_filename = resolve_job_script(
+                code=payload.code,
+                script_path=payload.script_path,
+                filename=payload.filename,
+                repo_path=payload.repo_path,
+                repo_exclude=payload.repo_exclude,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         job = db.create_job(
             session_name=target.name,
             provider=target.provider,
             title=payload.title,
-            filename=payload.filename,
-            code=payload.code,
+            filename=resolved_filename,
+            code=resolved_code,
             command=payload.command,
             enable_gpu=payload.enable_gpu,
             enable_internet=payload.enable_internet,

@@ -17,6 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from app.bundler import resolve_job_script
 from app.colab_runner import ColabADCRunner
 from app.config import Settings
 from app.db import HubDatabase
@@ -320,32 +321,51 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not script_path.exists():
         print(f"Error: script not found: {script_path}", file=sys.stderr)
         return 1
-    code = script_path.read_text(encoding="utf-8")
 
+    try:
+        code, filename = resolve_job_script(
+            code="",
+            script_path=str(script_path),
+            filename=script_path.name,
+            repo_path=args.repo,
+            repo_exclude=args.repo_exclude,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    enable_gpu = (args.gpu or "").upper() != "CPU"
     if args.session:
         target = db.get_session(args.session)
         if not target:
             print(f"Error: account '{args.session}' not found.", file=sys.stderr)
             return 1
+        if target.running_jobs >= target.max_concurrent:
+            print(
+                f"Error: account '{target.name}' ({target.account_code}) is full ({target.running_jobs}/{target.max_concurrent}).",
+                file=sys.stderr,
+            )
+            return 1
     else:
-        target = db.pick_free_session(provider=args.provider)
+        target = db.pick_free_session(provider=args.provider, enable_gpu=enable_gpu)
         if not target:
             print("Error: no available account found.", file=sys.stderr)
             return 1
 
-    enable_gpu = (args.gpu or "").upper() != "CPU"
+    dataset_sources = [d.strip() for d in (args.dataset or []) if d and d.strip()]
+    enable_internet = not bool(args.no_internet)
     job = db.create_job(
         session_name=target.name,
         provider=target.provider,
         title=args.title or script_path.stem,
-        filename=script_path.name,
+        filename=filename,
         code=code,
         command=None,
         enable_gpu=enable_gpu,
-        enable_internet=True,
+        enable_internet=enable_internet,
         accelerator=args.gpu,
         competition_slug=args.competition,
-        dataset_sources=[],
+        dataset_sources=dataset_sources,
         submitted_by=str(cfg["user"]),
     )
     rec = db.get_session_secret_record(target.name)
@@ -357,14 +377,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[session-hub] {msg}")
         return 0 if ok else 1
 
-    ok, msg = ColabADCRunner(settings, db).start_job(rec, job.id)
+    runner = ColabADCRunner(settings, db)
+    ok, msg = runner.start_job(rec, job.id)
     print(f"[session-hub] job={job.id} account={target.name} ok={ok}")
     print(f"[session-hub] {msg}")
     if ok and not rec.get("is_demo"):
-        print("[session-hub] Streaming logs (Ctrl+C to detach)...")
+        print("[session-hub] Streaming logs (Ctrl+C to detach — remote VM keeps running)...")
         seen = 0
+        last_poll = 0.0
         try:
             while True:
+                if time.time() - last_poll >= 5.0:
+                    runner.poll_job(rec, job.id)
+                    last_poll = time.time()
                 cur = db.get_job(job.id)
                 logs = db.get_job_logs(job.id) or ""
                 if len(logs) > seen:
@@ -375,7 +400,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     return 0 if cur.status == "complete" else 1
                 time.sleep(1.5)
         except KeyboardInterrupt:
-            print("\n[session-hub] Detached.")
+            print("\n[session-hub] Detached (remote Colab VM continues running in background).")
             return 0
     return 0 if ok else 1
 
@@ -420,11 +445,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run a local Python script on Kaggle or Colab directly from CMD.")
     p_run.add_argument("script", help="Path to local .py script")
-    p_run.add_argument("--session", "-s", default=None, help="Target account name (auto-picks free account if omitted)")
+    p_run.add_argument("--session", "-s", default=None, help="Target account name or account_code (auto-picks free account if omitted)")
     p_run.add_argument("--provider", "-p", choices=["kaggle", "colab"], default=None, help="Restrict auto-pick provider")
-    p_run.add_argument("--gpu", default=None, help="Requested resource (e.g. T4, L4, A100, H100, CPU)")
+    p_run.add_argument("--gpu", default=None, help="Requested resource (e.g. NvidiaRtxPro6000, T4, L4, A100, H100, CPU)")
     p_run.add_argument("--title", default=None, help="Run title")
     p_run.add_argument("--competition", default=None, help="Optional Kaggle competition slug")
+    p_run.add_argument("--dataset", "-d", action="append", default=[], help="Kaggle dataset slug (owner/dataset). Repeatable.")
+    p_run.add_argument("--no-internet", action="store_true", help="Disable internet access on Kaggle kernel")
+    p_run.add_argument("--repo", default=None, help="Local repo folder to zip & embed into the script (auto-extracts before running)")
+    p_run.add_argument("--repo-exclude", action="append", default=[], help="Extra glob pattern to exclude from --repo bundle. Repeatable.")
     p_run.add_argument("--user", default=None, help="Override caller name")
     p_run.set_defaults(func=cmd_run)
 

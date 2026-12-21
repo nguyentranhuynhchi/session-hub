@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ProviderType = Literal["kaggle", "colab"]
 SessionStatus = Literal["free", "busy", "stale", "error"]
@@ -81,18 +81,27 @@ class SessionOut(BaseModel):
 
 
 class JobCreate(BaseModel):
-    session_name: str | None = Field(default=None, description="Specific account name, or omit to auto-pick an available account")
+    session_name: str | None = Field(default=None, description="Specific account name or account_code, or omit to auto-pick an available account")
     provider: ProviderType | None = Field(default=None, description="Filter auto-pick by provider ('kaggle' or 'colab')")
     title: str = Field(default="training-run", min_length=1, max_length=100)
     filename: str = Field(default="train.py", min_length=1, max_length=128)
-    code: str = Field(..., min_length=1, description="Python script source code to execute")
+    code: str = Field(default="", description="Inline Python script source code to execute (optional if script_path is set)")
+    script_path: str | None = Field(default=None, description="Local path to a Python script to read directly from disk")
+    repo_path: str | None = Field(default=None, description="Optional local repo directory to zip+embed into the script (auto-extracts into ./_repo before running; ideal for offline Kaggle RTX Pro 6000)")
+    repo_exclude: list[str] = Field(default_factory=list, description="Optional extra glob patterns to exclude when bundling repo_path")
     command: str | None = Field(default=None, description="Optional shell command for Colab worker")
     enable_gpu: bool = Field(default=True)
     enable_internet: bool = Field(default=True)
-    accelerator: str | None = Field(default=None, description="Requested GPU/resource type (e.g., T4 x2, P100, RtxPro6000, CPU)")
+    accelerator: str | None = Field(default=None, description="Requested GPU/resource type (e.g., T4 x2, P100, NvidiaRtxPro6000, A100, L4, T4, CPU)")
     competition_slug: str | None = Field(default=None)
     dataset_sources: list[str] = Field(default_factory=list)
     submitted_by: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _validate_code_or_script(self) -> "JobCreate":
+        if not (self.code and self.code.strip()) and not (self.script_path and self.script_path.strip()):
+            raise ValueError("Either 'code' or 'script_path' must be provided.")
+        return self
 
 
 class JobOut(BaseModel):

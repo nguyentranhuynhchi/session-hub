@@ -328,7 +328,7 @@
         <span class="brand-mark">HUB</span>
         <span>Compute Console</span>
       </div>
-      <input id="globalSearch" class="nav-search" type="text" placeholder="Search accounts, identity, resources..." oninput="renderCurrentView()" />
+      <input id="globalSearch" class="nav-search" type="search" name="hub_search_filter" autocomplete="off" spellcheck="false" placeholder="Search accounts, identity, resources..." oninput="renderCurrentView()" />
       <div class="nav-right">
         <span id="liveToggle" class="live-ind" onclick="toggleLive()"><span id="liveDot" class="dot green"></span><span id="liveLabel">Live</span></span>
         <span id="navUserBadge" style="color:#d5dbdb; font-weight:600; cursor:pointer;" title="Click to change name" onclick="promptRenameUser()"></span>
