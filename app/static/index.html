@@ -328,7 +328,7 @@
         <span class="brand-mark">HUB</span>
         <span>Compute Console</span>
       </div>
-      <input id="globalSearch" class="nav-search" type="search" name="hub_search_filter" autocomplete="off" spellcheck="false" placeholder="Search accounts, identity, resources..." oninput="renderCurrentView()" />
+      <input id="globalSearch" class="nav-search" type="search" name="hub_search_filter" autocomplete="off" spellcheck="false" readonly onfocus="this.removeAttribute('readonly')" onblur="if(!this.value)this.setAttribute('readonly','')" placeholder="Search accounts, identity, resources..." oninput="renderCurrentView()" />
       <div class="nav-right">
         <span id="liveToggle" class="live-ind" onclick="toggleLive()"><span id="liveDot" class="dot green"></span><span id="liveLabel">Live</span></span>
         <span id="navUserBadge" style="color:#d5dbdb; font-weight:600; cursor:pointer;" title="Click to change name" onclick="promptRenameUser()"></span>
@@ -593,15 +593,15 @@
         </div>
         <div class="form-row">
           <label>Account name</label>
-          <input id="fName" type="text" placeholder="e.g. kaggle-01" />
+          <input id="fName" type="text" autocomplete="off" placeholder="e.g. kaggle-01" />
         </div>
         <div class="form-row" id="fIdentityRow">
           <label id="fIdentityLabel">Kaggle username</label>
-          <input id="fIdentity" type="text" placeholder="username" />
+          <input id="fIdentity" type="text" autocomplete="off" placeholder="username" />
         </div>
         <div class="form-row" id="fApiKeyRow">
           <label>API token / key</label>
-          <input id="fApiKey" type="password" placeholder="KGAT_... or legacy key" />
+          <input id="fApiKey" type="text" autocomplete="off" spellcheck="false" style="-webkit-text-security:disc;" placeholder="KGAT_... or legacy key" />
         </div>
         <div id="fColabOAuthBox" style="display:none;">
           <div class="form-row">
@@ -634,7 +634,7 @@
       <div class="modal-body">
         <div class="form-row">
           <label>Pack password (min 4 chars)</label>
-          <input id="packPassword" type="password" placeholder="Shared team password" />
+          <input id="packPassword" type="text" autocomplete="off" spellcheck="false" style="-webkit-text-security:disc;" placeholder="Shared team password" />
         </div>
         <div style="display:flex; gap:8px; margin-bottom:14px;">
           <button class="btn primary" onclick="doExportPack()">Export .hubpack</button>
@@ -730,6 +730,8 @@
     }
 
     async function initApp() {
+      const searchEl = document.getElementById('globalSearch');
+      if (searchEl && document.activeElement !== searchEl) searchEl.value = '';
       const u = getUser();
       document.getElementById('navUserBadge').textContent = u ? '@' + u : '';
       try {
