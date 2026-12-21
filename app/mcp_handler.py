@@ -20,8 +20,8 @@ MCP_INSTRUCTIONS = (
     "Key operational rules:\n"
     "1. `session_name` accepts either the account's display name (e.g. 'AccLau', 'Dat') or its immutable `account_code` (e.g. 'colab-02', 'kaggle-03'). Omit `session_name` to auto-select the best available slot.\n"
     "2. Kaggle RTX Pro 6000 (96 GB, `accelerator='NvidiaRtxPro6000'` or `'RtxPro6000'`) requires a competition-eligible account (e.g. `generalist-gaming-agent`) AND `enable_internet=false`. Session Hub automatically sets `enable_internet=false` and verifies `machineShape` after push; pass datasets/code/weights via `dataset_sources` when internet is disabled.\n"
-    "3. Headless Colab runs destroy the VM immediately upon script exit: save checkpoints/artifacts to external storage (Google Drive, GitHub, HuggingFace) inside your script. `download_job_outputs` fetches saved files from Kaggle kernels.\n"
-    "4. To stream child command output (e.g. `train.py`) live into `get_job_logs` on Colab, run it with `subprocess.Popen(..., stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)` and `print(line, end='', flush=True)`.\n"
+    "3. Headless Colab runs launch detached inside the remote VM (`colab new` + `nohup` wrapper) so they SURVIVE laptop sleep, temporary network drops, and Session Hub restarts — on reconnect, `get_job_logs` and the poller automatically re-attach to the live VM and pull missed logs, then shut down the VM once the script finishes. Always save checkpoints/artifacts to external storage (Google Drive, GitHub, HuggingFace) inside your script because the VM is destroyed after completion. `download_job_outputs` fetches saved files from Kaggle kernels.\n"
+    "4. Both stdout and stderr (including child `subprocess.run` commands) are captured live into the remote log file and streamed incrementally into `get_job_logs`.\n"
     "5. If Colab returns HTTP 503 for `A100` or `L4`, fall back to `L4`/`T4` or another free account.\n"
     "6. `cancel_or_release_session` truly stops remote compute: deletes the remote Kaggle kernel (`delete_kernel`) and unassigns remote Colab VMs (`/tun/m/unassign`, including orphan cloud VMs when `job_id` is omitted).\n"
     "7. Call `sync_accounts` whenever you need an immediate live refresh of quotas, active Colab VMs, or newly joined Kaggle competitions."
@@ -440,10 +440,13 @@ class MCPHandler:
             job = self.db.get_job(job_id)
             if not job:
                 raise ValueError(f"Job '{job_id}' not found.")
-            if args.get("refresh", True) and job.provider == "kaggle" and job.status in ("queued", "running"):
+            if args.get("refresh", True) and job.status in ("queued", "running"):
                 rec = self.db.get_session_secret_record(job.session_name)
-                if rec:
-                    await asyncio.to_thread(self.kaggle_runner.refresh_job_status, rec, job_id)
+                if rec and not rec.get("is_demo"):
+                    if job.provider == "kaggle":
+                        await asyncio.to_thread(self.kaggle_runner.refresh_job_status, rec, job_id)
+                    elif job.provider == "colab" and rec.get("api_key"):
+                        await asyncio.to_thread(self.colab_runner.poll_job, rec, job_id)
                     job = self.db.get_job(job_id) or job
             logs = self.db.get_job_logs(job_id) or ""
             return {"job": job.model_dump(), "logs": logs[-15000:]}

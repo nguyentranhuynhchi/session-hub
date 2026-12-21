@@ -58,10 +58,8 @@ def create_app(custom_settings: Settings | None = None, enable_poller: bool = Tr
         try:
             yield
         finally:
-            try:
-                await asyncio.to_thread(colab_runner.stop_all_active)
-            except Exception:
-                pass
+            # Detached Colab VMs intentionally survive Session Hub restarts/offline periods
+            # so they can be re-attached on startup (only stopped on completion or explicit Release).
             if enable_poller:
                 await poller.stop()
 
@@ -422,10 +420,13 @@ def create_app(custom_settings: Settings | None = None, enable_poller: bool = Tr
         job = db.get_job(job_id)
         if not job:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-        if refresh and job.provider == "kaggle" and job.status in ("queued", "running"):
+        if refresh and job.status in ("queued", "running"):
             rec = db.get_session_secret_record(job.session_name)
-            if rec:
-                await asyncio.to_thread(kaggle_runner.refresh_job_status, rec, job_id)
+            if rec and not rec.get("is_demo"):
+                if job.provider == "kaggle":
+                    await asyncio.to_thread(kaggle_runner.refresh_job_status, rec, job_id)
+                elif job.provider == "colab" and rec.get("api_key"):
+                    await asyncio.to_thread(colab_runner.poll_job, rec, job_id)
                 job = db.get_job(job_id) or job
         return {"job": job.model_dump(), "logs": db.get_job_logs(job_id) or ""}
 

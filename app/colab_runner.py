@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -100,6 +101,20 @@ class ColabADCRunner:
         self.db = db
         self._procs_lock = threading.Lock()
         self._active_procs: dict[str, subprocess.Popen[str]] = {}
+        self._launching_jobs: set[str] = set()
+        self._poll_locks: dict[str, threading.Lock] = {}
+
+    def _get_poll_lock(self, job_id: str) -> threading.Lock:
+        with self._procs_lock:
+            lock = self._poll_locks.get(job_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._poll_locks[job_id] = lock
+            return lock
+
+    def _remote_job_dir(self, job_id: str) -> str:
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+        return f"/content/.session_hub/{safe_id}"
 
     def start_job(self, session_rec: dict[str, Any], job_id: str) -> tuple[bool, str]:
         job = self.db.get_job_raw(job_id)
@@ -145,7 +160,7 @@ class ColabADCRunner:
         self.db.update_job(job_id, status="running")
         self.db.append_job_logs(
             job_id,
-            f"[colab adc] Starting headless {resource_label} session '{job_id}' on account '{session_rec['name']}'...\n",
+            f"[colab adc] Starting detached {resource_label} session '{job_id}' on account '{session_rec['name']}'...\n",
         )
 
         thread = threading.Thread(
@@ -155,7 +170,101 @@ class ColabADCRunner:
             name=f"colab-adc-{job_id}",
         )
         thread.start()
-        return True, f"Started headless Colab ({resource_label}) job {job_id}"
+        return True, f"Started detached Colab ({resource_label}) job {job_id}"
+
+    def _build_detached_launcher_script(self, job_id: str, safe_filename: str, code: str) -> str:
+        remote_dir = self._remote_job_dir(job_id)
+        code_b64 = base64.b64encode(code.encode("utf-8")).decode("ascii")
+        runner_src = (
+            "import os, subprocess, sys\n"
+            f"rdir = {remote_dir!r}\n"
+            f"script = os.path.join(rdir, {safe_filename!r})\n"
+            "log_path = os.path.join(rdir, 'job.log')\n"
+            "rc_path = os.path.join(rdir, 'job.rc')\n"
+            "pid_path = os.path.join(rdir, 'job.pid')\n"
+            "os.makedirs('/content', exist_ok=True)\n"
+            "os.chdir('/content')\n"
+            "env = os.environ.copy()\n"
+            "env['PYTHONUNBUFFERED'] = '1'\n"
+            "rc = 1\n"
+            "try:\n"
+            "    with open(log_path, 'ab', buffering=0) as lf:\n"
+            "        p = subprocess.Popen([sys.executable, '-u', script], cwd='/content', stdout=lf, stderr=subprocess.STDOUT, env=env)\n"
+            "        with open(pid_path, 'w') as pf:\n"
+            "            pf.write(str(p.pid))\n"
+            "        rc = p.wait()\n"
+            "except Exception as exc:\n"
+            "    with open(log_path, 'a', encoding='utf-8') as lf:\n"
+            "        lf.write(f'\\n[session-hub launcher error] {exc}\\n')\n"
+            "    rc = 1\n"
+            "finally:\n"
+            "    tmp = rc_path + '.tmp'\n"
+            "    with open(tmp, 'w') as rf:\n"
+            "        rf.write(str(rc))\n"
+            "    os.replace(tmp, rc_path)\n"
+        )
+        runner_b64 = base64.b64encode(runner_src.encode("utf-8")).decode("ascii")
+        return (
+            "import base64, os, subprocess, sys\n"
+            f"rdir = {remote_dir!r}\n"
+            "os.makedirs(rdir, exist_ok=True)\n"
+            f"script_path = os.path.join(rdir, {safe_filename!r})\n"
+            "runner_path = os.path.join(rdir, '_runner.py')\n"
+            "log_path = os.path.join(rdir, 'job.log')\n"
+            "rc_path = os.path.join(rdir, 'job.rc')\n"
+            "if os.path.exists(rc_path): os.remove(rc_path)\n"
+            f"open(script_path, 'wb').write(base64.b64decode({code_b64!r}))\n"
+            f"open(runner_path, 'wb').write(base64.b64decode({runner_b64!r}))\n"
+            "open(log_path, 'ab').close()\n"
+            "devnull = open(os.devnull, 'wb')\n"
+            "p = subprocess.Popen([sys.executable, '-u', runner_path], cwd='/content', stdin=subprocess.DEVNULL, stdout=devnull, stderr=devnull, start_new_session=True)\n"
+            "open(os.path.join(rdir, 'wrapper.pid'), 'w').write(str(p.pid))\n"
+            "print(f'__SH_LAUNCHED__:{p.pid}', flush=True)\n"
+        )
+
+    def _build_poll_script(self, job_id: str, offset: int) -> str:
+        remote_dir = self._remote_job_dir(job_id)
+        return (
+            "import base64, json, os\n"
+            f"rdir = {remote_dir!r}\n"
+            f"offset = {int(offset)}\n"
+            "log_path = os.path.join(rdir, 'job.log')\n"
+            "rc_path = os.path.join(rdir, 'job.rc')\n"
+            "chunk = b''\n"
+            "new_offset = offset\n"
+            "if os.path.exists(log_path):\n"
+            "    size = os.path.getsize(log_path)\n"
+            "    if offset > size: offset = 0\n"
+            "    with open(log_path, 'rb') as f:\n"
+            "        f.seek(offset)\n"
+            "        chunk = f.read(65536)\n"
+            "        new_offset = f.tell()\n"
+            "state = 'running'\n"
+            "rc = None\n"
+            "if os.path.exists(rc_path):\n"
+            "    state = 'done'\n"
+            "    try:\n"
+            "        rc = int(open(rc_path).read().strip())\n"
+            "    except Exception:\n"
+            "        rc = 1\n"
+            "else:\n"
+            "    alive = False\n"
+            "    for pf in ('job.pid', 'wrapper.pid'):\n"
+            "        pp = os.path.join(rdir, pf)\n"
+            "        if os.path.exists(pp):\n"
+            "            try:\n"
+            "                pid = int(open(pp).read().strip())\n"
+            "                os.kill(pid, 0)\n"
+            "                alive = True\n"
+            "                break\n"
+            "            except Exception:\n"
+            "                pass\n"
+            "    if not alive:\n"
+            "        state = 'dead'\n"
+            "        rc = 1\n"
+            "payload = {'state': state, 'rc': rc, 'offset': new_offset, 'chunk_b64': base64.b64encode(chunk).decode('ascii')}\n"
+            "print('__SH_POLL__:' + json.dumps(payload), flush=True)\n"
+        )
 
     def _run_worker_thread(
         self,
@@ -166,75 +275,318 @@ class ColabADCRunner:
         gpu_flag: str | None,
         tpu_flag: str | None,
     ) -> None:
-        state_file = script_path.parent / "colab_sessions.json"
-        with tempfile.TemporaryDirectory(prefix="colab_adc_") as tmp_cfg:
-            env, _ = _build_colab_env(adc_json, Path(tmp_cfg))
-            cmd = _colab_cli_cmd() + [
-                "--auth",
-                "adc",
-                "--config",
-                str(state_file),
-                "run",
-                "--session",
-                job_id,
-                "--timeout",
-                "0",
-            ]
-            if gpu_flag:
-                cmd += ["--gpu", gpu_flag]
-            elif tpu_flag:
-                cmd += ["--tpu", tpu_flag]
-            cmd.append(str(script_path))
+        """Provision a persistent Colab VM (`colab new`) and launch the script detached (`nohup`-style).
 
-            exit_code = 1
-            err_msg: str | None = None
-            try:
-                proc = subprocess.Popen(
-                    cmd,
+        Once launched, the remote process survives laptop sleep, network drops, and Session Hub restarts;
+        `poll_job` periodically re-attaches via `colab exec` to stream logs and stops the VM upon completion.
+        """
+        job_dir = script_path.parent
+        state_file = job_dir / "colab_sessions.json"
+        launch_file = job_dir / "_launch.py"
+        offset_file = job_dir / "log_offset.txt"
+        offset_file.write_text("0", encoding="utf-8")
+
+        with self._procs_lock:
+            self._launching_jobs.add(job_id)
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="colab_adc_") as tmp_cfg:
+                env, _ = _build_colab_env(adc_json, Path(tmp_cfg))
+
+                # 1. Provision persistent Colab VM (`colab new`)
+                new_cmd = _colab_cli_cmd() + [
+                    "--auth",
+                    "adc",
+                    "--config",
+                    str(state_file),
+                    "new",
+                    "--session",
+                    job_id,
+                ]
+                if gpu_flag:
+                    new_cmd += ["--gpu", gpu_flag]
+                elif tpu_flag:
+                    new_cmd += ["--tpu", tpu_flag]
+
+                new_proc = subprocess.Popen(
+                    new_cmd,
                     env=env,
-                    cwd=str(script_path.parent),
+                    cwd=str(job_dir),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
-                    bufsize=1,
                 )
                 with self._procs_lock:
-                    self._active_procs[job_id] = proc
+                    self._active_procs[job_id] = new_proc
+                new_out, _ = new_proc.communicate()
+                if new_out:
+                    self.db.append_job_logs(job_id, new_out)
+                if new_proc.returncode != 0:
+                    current = self.db.get_job(job_id)
+                    if not (current and current.status == "cancelled"):
+                        self.db.update_job(
+                            job_id,
+                            status="error",
+                            exit_code=new_proc.returncode or 1,
+                            error_message=f"colab new exited with code {new_proc.returncode}",
+                        )
+                    return
 
-                assert proc.stdout is not None
-                buf: list[str] = []
-                last_flush = time.time()
-                for line in proc.stdout:
-                    buf.append(line)
-                    if len(buf) >= 10 or (time.time() - last_flush) >= 2.0:
-                        self.db.append_job_logs(job_id, "".join(buf))
-                        buf.clear()
-                        last_flush = time.time()
-                if buf:
-                    self.db.append_job_logs(job_id, "".join(buf))
-                exit_code = proc.wait()
-                if exit_code != 0:
-                    err_msg = f"colab run exited with code {exit_code}"
-            except Exception as exc:
-                err_msg = f"Failed executing colab CLI: {exc}"
-                self.db.append_job_logs(job_id, f"\n[ERROR] {err_msg}\n")
-            finally:
+                # Bail out cleanly if cancelled during provisioning
+                current = self.db.get_job(job_id)
+                if current and current.status == "cancelled":
+                    self._cleanup_remote_vm(adc_json, state_file, job_id)
+                    return
+
+                # 2. Launch user script detached inside the VM via `colab exec -f _launch.py`
+                code = script_path.read_text(encoding="utf-8")
+                launch_file.write_text(
+                    self._build_detached_launcher_script(job_id, script_path.name, code),
+                    encoding="utf-8",
+                )
+                exec_cmd = _colab_cli_cmd() + [
+                    "--auth",
+                    "adc",
+                    "--config",
+                    str(state_file),
+                    "exec",
+                    "--session",
+                    job_id,
+                    "--timeout",
+                    "60",
+                    "-f",
+                    str(launch_file),
+                ]
+                exec_proc = subprocess.Popen(
+                    exec_cmd,
+                    env=env,
+                    cwd=str(job_dir),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
                 with self._procs_lock:
-                    self._active_procs.pop(job_id, None)
+                    self._active_procs[job_id] = exec_proc
+                exec_out, _ = exec_proc.communicate()
+                if exec_proc.returncode != 0 or "__SH_LAUNCHED__:" not in (exec_out or ""):
+                    if exec_out:
+                        self.db.append_job_logs(job_id, exec_out)
+                    current = self.db.get_job(job_id)
+                    if not (current and current.status == "cancelled"):
+                        self.db.update_job(
+                            job_id,
+                            status="error",
+                            exit_code=exec_proc.returncode or 1,
+                            error_message="Failed launching detached script on Colab VM",
+                        )
+                        self._cleanup_remote_vm(adc_json, state_file, job_id)
+                    return
 
+                pid_m = re.search(r"__SH_LAUNCHED__:(\d+)", exec_out or "")
+                pid_txt = pid_m.group(1) if pid_m else "?"
+                self.db.append_job_logs(
+                    job_id,
+                    f"[colab adc] Detached process started on remote VM (pid={pid_txt}). "
+                    "Survives network drops & Session Hub restarts; polling logs...\n",
+                )
+        except Exception as exc:
+            err_msg = f"Failed starting detached Colab job: {exc}"
+            self.db.append_job_logs(job_id, f"\n[ERROR] {err_msg}\n")
             current = self.db.get_job(job_id)
             if not (current and current.status == "cancelled"):
-                self.db.update_job(
-                    job_id,
-                    status="complete" if exit_code == 0 else "error",
-                    exit_code=exit_code,
-                    error_message=err_msg,
-                )
-            # Immediately refresh live assignments & quota so the account status drops to 0/N without waiting
+                self.db.update_job(job_id, status="error", exit_code=1, error_message=err_msg)
+        finally:
+            with self._procs_lock:
+                self._active_procs.pop(job_id, None)
+                self._launching_jobs.discard(job_id)
             try:
                 self.sync_live_quota(session_rec)
             except Exception:
                 pass
+
+    def _cleanup_remote_vm(self, adc_json: str, state_file: Path, job_id: str) -> None:
+        known_endpoint = self._extract_endpoint_from_state(state_file, job_id)
+        if state_file.exists():
+            try:
+                with tempfile.TemporaryDirectory(prefix="colab_stop_") as tmp_cfg:
+                    env, _ = _build_colab_env(adc_json, Path(tmp_cfg))
+                    subprocess.run(
+                        _colab_cli_cmd()
+                        + ["--auth", "adc", "--config", str(state_file), "stop", "-s", job_id],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=25,
+                        check=False,
+                    )
+            except Exception:
+                pass
+        if known_endpoint:
+            try:
+                token = self._refresh_adc_token(adc_json)
+                live_eps = {
+                    str(a.get("endpoint") or "")
+                    for a in self._list_remote_assignments(token)
+                    if a.get("endpoint")
+                }
+                if known_endpoint in live_eps:
+                    self._unassign_remote_endpoint(token, known_endpoint)
+            except Exception:
+                pass
+
+    def poll_job(self, session_rec: dict[str, Any], job_id: str) -> str:
+        """Re-attach to a detached Colab VM, pull new log bytes, and shut down the VM when finished.
+
+        Tolerates temporary network outages / laptop sleep without failing the job; only marks `error`
+        if the remote script returned non-zero or Google Colab confirmed the VM assignment is gone.
+        """
+        job = self.db.get_job_raw(job_id)
+        if not job:
+            return "error"
+        if bool(session_rec.get("is_demo")) or job["status"] not in ("queued", "running"):
+            return str(job["status"])
+
+        with self._procs_lock:
+            if job_id in self._launching_jobs:
+                return str(job["status"])
+
+        lock = self._get_poll_lock(job_id)
+        if not lock.acquire(blocking=False):
+            return str(job["status"])
+
+        try:
+            job = self.db.get_job_raw(job_id)
+            if not job or job["status"] not in ("queued", "running"):
+                return str(job["status"]) if job else "error"
+
+            adc_json = str(session_rec.get("api_key") or "").strip()
+            if not adc_json:
+                return str(job["status"])
+
+            job_dir = self.settings.jobs_dir / job_id
+            state_file = job_dir / "colab_sessions.json"
+            if not state_file.exists():
+                return str(job["status"])
+
+            offset_file = job_dir / "log_offset.txt"
+            try:
+                offset = int(offset_file.read_text(encoding="utf-8").strip()) if offset_file.exists() else 0
+            except Exception:
+                offset = 0
+
+            poll_file = job_dir / "_poll.py"
+            poll_file.write_text(self._build_poll_script(job_id, offset), encoding="utf-8")
+
+            with tempfile.TemporaryDirectory(prefix="colab_poll_") as tmp_cfg:
+                env, _ = _build_colab_env(adc_json, Path(tmp_cfg))
+                cmd = _colab_cli_cmd() + [
+                    "--auth",
+                    "adc",
+                    "--config",
+                    str(state_file),
+                    "exec",
+                    "--session",
+                    job_id,
+                    "--timeout",
+                    "30",
+                    "-f",
+                    str(poll_file),
+                ]
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        env=env,
+                        cwd=str(job_dir),
+                        capture_output=True,
+                        text=True,
+                        timeout=45,
+                        check=False,
+                    )
+                except Exception:
+                    # Transient timeout / offline laptop — keep job running and retry next cycle
+                    return str(job["status"])
+
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            marker_match = re.search(r"__SH_POLL__:(\{.*\})", combined)
+            if not marker_match:
+                # Check if the remote VM actually disappeared on Google Colab vs transient network outage
+                known_ep = self._extract_endpoint_from_state(state_file, job_id)
+                if known_ep:
+                    try:
+                        token = self._refresh_adc_token(adc_json)
+                        live_eps = {
+                            str(a.get("endpoint") or "")
+                            for a in self._list_remote_assignments(token)
+                            if a.get("endpoint")
+                        }
+                        if known_ep not in live_eps:
+                            msg = (
+                                f"Colab VM ({known_ep}) is no longer active on Google Colab "
+                                "(reclaimed/timed out by Google)."
+                            )
+                            self.db.append_job_logs(job_id, f"\n[colab] {msg}\n")
+                            current = self.db.get_job(job_id)
+                            if not (current and current.status == "cancelled"):
+                                self.db.update_job(job_id, status="error", exit_code=1, error_message=msg)
+                            try:
+                                self.sync_live_quota(session_rec)
+                            except Exception:
+                                pass
+                            return "error"
+                    except Exception:
+                        # Network unreachable — stay running until connectivity returns
+                        pass
+                return str(job["status"])
+
+            try:
+                payload = json.loads(marker_match.group(1))
+            except Exception:
+                return str(job["status"])
+
+            chunk_b64 = str(payload.get("chunk_b64") or "")
+            if chunk_b64:
+                try:
+                    chunk_text = base64.b64decode(chunk_b64).decode("utf-8", errors="replace")
+                    if chunk_text:
+                        self.db.append_job_logs(job_id, chunk_text)
+                except Exception:
+                    pass
+
+            new_offset = int(payload.get("offset") or offset)
+            offset_file.write_text(str(new_offset), encoding="utf-8")
+
+            remote_state = str(payload.get("state") or "running")
+            if remote_state in ("done", "dead"):
+                rc = int(payload.get("rc") if payload.get("rc") is not None else 1)
+                current = self.db.get_job(job_id)
+                if not (current and current.status == "cancelled"):
+                    final_status = "complete" if (remote_state == "done" and rc == 0) else "error"
+                    err_msg = None if final_status == "complete" else (
+                        f"Colab script exited with code {rc}"
+                        if remote_state == "done"
+                        else "Remote process terminated unexpectedly without exit code"
+                    )
+                    self.db.append_job_logs(
+                        job_id,
+                        f"\n[colab] Remote job finished (status={final_status}, exit_code={rc}). Stopping VM...\n",
+                    )
+                    self.db.update_job(
+                        job_id,
+                        status=final_status,
+                        exit_code=rc,
+                        error_message=err_msg,
+                    )
+                self._cleanup_remote_vm(adc_json, state_file, job_id)
+                self.db.append_job_logs(job_id, "[colab] Session terminated.\n")
+                try:
+                    self.sync_live_quota(session_rec)
+                except Exception:
+                    pass
+                return "complete" if (remote_state == "done" and rc == 0) else "error"
+
+            return "running"
+        finally:
+            lock.release()
 
     def _refresh_adc_token(self, adc_json: str) -> str:
         from google.auth.transport.requests import Request as GoogleAuthRequest

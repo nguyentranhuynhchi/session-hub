@@ -71,16 +71,18 @@ class PoolPoller:
         refreshed = 0
         active_jobs = self.db.list_active_jobs()
         for job in active_jobs:
-            if job.provider != "kaggle":
-                continue
             session_rec = self.db.get_session_secret_record(job.session_name)
             if not session_rec or session_rec.get("is_demo"):
                 continue
             try:
-                await asyncio.to_thread(self.kaggle_runner.refresh_job_status, session_rec, job.id)
-                refreshed += 1
+                if job.provider == "kaggle":
+                    await asyncio.to_thread(self.kaggle_runner.refresh_job_status, session_rec, job.id)
+                    refreshed += 1
+                elif job.provider == "colab" and session_rec.get("api_key"):
+                    await asyncio.to_thread(self.colab_runner.poll_job, session_rec, job.id)
+                    refreshed += 1
             except Exception as exc:
-                logger.warning("Failed refreshing Kaggle job %s: %s", job.id, exc)
+                logger.warning("Failed refreshing %s job %s: %s", job.provider, job.id, exc)
 
         quotas_synced = 0
         if force_quota_sync or (time.monotonic() - self._last_quota_sync) >= 30.0:
