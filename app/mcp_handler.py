@@ -26,7 +26,8 @@ MCP_INSTRUCTIONS = (
     "5. Both stdout and stderr (including child `subprocess.run` commands) are captured live into the remote log file and streamed incrementally into `get_job_logs`.\n"
     "6. If Colab returns HTTP 503 for `A100` or `L4`, fall back to `L4`/`T4` or another free account.\n"
     "7. `cancel_or_release_session` truly stops remote compute: deletes the remote Kaggle kernel (`delete_kernel`) and unassigns remote Colab VMs (`/tun/m/unassign`, including orphan cloud VMs when `job_id` is omitted).\n"
-    "8. Call `sync_accounts` whenever you need an immediate live refresh of quotas, active Colab VMs, or newly joined Kaggle competitions."
+    "8. Call `sync_accounts` whenever you need an immediate live refresh of quotas, active Colab VMs, or newly joined Kaggle competitions.\n"
+    "9. Use `list_kaggle_datasets` to inspect existing private/public datasets on a Kaggle account, and `upload_kaggle_dataset` to create or update a Kaggle dataset from a local folder or file (ideal before pushing offline RTX Pro 6000 kernels)."
 )
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -218,6 +219,91 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Optional account name or account_code. Omit to sync all accounts.",
                 },
             },
+        },
+    },
+    {
+        "name": "list_kaggle_datasets",
+        "description": (
+            "List Kaggle datasets belonging to a registered Kaggle account (private & public by default) "
+            "or search Kaggle datasets using that account's isolated credentials."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_name": {
+                    "type": "string",
+                    "description": "Kaggle account display name or account_code (e.g. 'kaggle-01' or 'Quan').",
+                },
+                "search": {
+                    "type": "string",
+                    "description": "Optional search filter term.",
+                },
+                "mine": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "If true (default), list only datasets owned by this account (includes private).",
+                },
+                "page": {
+                    "type": "integer",
+                    "default": 1,
+                    "description": "Page number (default 1).",
+                },
+            },
+            "required": ["session_name"],
+        },
+    },
+    {
+        "name": "upload_kaggle_dataset",
+        "description": (
+            "Create or update a Kaggle dataset from a local file (e.g. .zip) or directory using a registered "
+            "Kaggle account's isolated credentials. Stages files into a temp folder without modifying source_path."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_name": {
+                    "type": "string",
+                    "description": "Kaggle account display name or account_code (e.g. 'kaggle-01' or 'Quan').",
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Absolute path to a local file (e.g. .zip) or directory to upload.",
+                },
+                "slug": {
+                    "type": "string",
+                    "description": "Optional dataset slug (lowercase letters, digits, hyphens; min 6 chars). Defaults to slugified title or source filename.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Optional dataset title (6-50 chars). Defaults to slug.",
+                },
+                "is_private": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Create as private dataset (default true).",
+                },
+                "dir_mode": {
+                    "type": "string",
+                    "enum": ["zip", "tar", "skip"],
+                    "default": "zip",
+                    "description": "How Kaggle CLI packages subdirectories ('zip' recommended for nested folders).",
+                },
+                "version_notes": {
+                    "type": "string",
+                    "default": "Updated via Session Hub",
+                    "description": "Version message used when updating an existing dataset.",
+                },
+                "update_if_exists": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "If true (default), automatically publish a new version when the slug already exists.",
+                },
+                "owner_username": {
+                    "type": "string",
+                    "description": "Optional explicit Kaggle handle override for dataset-metadata.json (auto-detected if omitted).",
+                },
+            },
+            "required": ["session_name", "source_path"],
         },
     },
 ]
@@ -590,6 +676,64 @@ class MCPHandler:
                 "synced": len(results),
                 "results": results,
                 "sessions": [s.model_dump() for s in self.db.list_sessions()],
+            }
+
+        if name == "list_kaggle_datasets":
+            sname = str(args["session_name"])
+            target = self.db.get_session(sname)
+            if not target:
+                raise ValueError(f"Session '{sname}' not found.")
+            if target.provider != "kaggle":
+                raise ValueError(f"Session '{target.name}' is provider '{target.provider}', not 'kaggle'.")
+            rec = self.db.get_session_secret_record(target.name)
+            if not rec:
+                raise ValueError(f"Secret record for '{target.name}' not found.")
+            ok, datasets, detail = await asyncio.to_thread(
+                self.kaggle_runner.list_datasets,
+                rec,
+                search=args.get("search"),
+                mine=bool(args.get("mine", True)),
+                page=int(args.get("page", 1)),
+            )
+            return {
+                "ok": ok,
+                "session_name": target.name,
+                "account_code": target.account_code,
+                "count": len(datasets),
+                "datasets": datasets,
+                "detail": detail,
+            }
+
+        if name == "upload_kaggle_dataset":
+            sname = str(args["session_name"])
+            target = self.db.get_session(sname)
+            if not target:
+                raise ValueError(f"Session '{sname}' not found.")
+            if target.provider != "kaggle":
+                raise ValueError(f"Session '{target.name}' is provider '{target.provider}', not 'kaggle'.")
+            rec = self.db.get_session_secret_record(target.name)
+            if not rec:
+                raise ValueError(f"Secret record for '{target.name}' not found.")
+            ok, dataset_ref, action, detail = await asyncio.to_thread(
+                self.kaggle_runner.upload_dataset,
+                rec,
+                source_path=str(args["source_path"]),
+                slug=args.get("slug"),
+                title=args.get("title"),
+                is_private=bool(args.get("is_private", True)),
+                dir_mode=str(args.get("dir_mode", "zip")),
+                version_notes=str(args.get("version_notes", "Updated via Session Hub")),
+                update_if_exists=bool(args.get("update_if_exists", True)),
+                owner_username=args.get("owner_username"),
+            )
+            return {
+                "ok": ok,
+                "session_name": target.name,
+                "account_code": target.account_code,
+                "dataset_ref": dataset_ref,
+                "action": action,
+                "is_private": bool(args.get("is_private", True)),
+                "detail": detail,
             }
 
         raise ValueError(f"Unknown tool: {name}")

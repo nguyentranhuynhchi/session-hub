@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -504,4 +506,203 @@ class KaggleRunner:
             short_err = "401 Unauthorized (key expired/invalid)" if "401" in msg else msg[:140]
             self.db.update_live_quota(name, quota_error=short_err)
             return False, short_err
+
+    def _resolve_kaggle_owner(
+        self, username: str, api_key: str, env: dict[str, str]
+    ) -> str:
+        """Resolve the real Kaggle handle for dataset-metadata.json (handles KGAT_ tokens)."""
+        fallback = username.strip()
+        if not api_key.startswith("KGAT_"):
+            return fallback
+        for subcmd in (["datasets", "list", "-m", "-v"], ["kernels", "list", "-m", "--csv"]):
+            try:
+                proc = subprocess.run(
+                    _kaggle_cli_cmd() + subcmd,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    reader = csv.DictReader(io.StringIO(proc.stdout.strip()))
+                    for row in reader:
+                        ref = (row.get("ref") or "").strip()
+                        if "/" in ref:
+                            return ref.split("/", 1)[0]
+            except Exception:
+                pass
+        return fallback
+
+    def list_datasets(
+        self,
+        session_rec: dict[str, Any],
+        search: str | None = None,
+        mine: bool = True,
+        page: int = 1,
+    ) -> tuple[bool, list[dict[str, Any]], str]:
+        """List Kaggle datasets for an account (defaults to `--mine`, including private datasets)."""
+        if bool(session_rec.get("is_demo")):
+            return True, [], "demo"
+
+        username = str(session_rec["identity"]).strip()
+        api_key = str(session_rec.get("api_key") or "").strip()
+        if not api_key:
+            return False, [], f"Session '{session_rec['name']}' has no Kaggle API key configured."
+
+        cmd = _kaggle_cli_cmd() + ["datasets", "list", "-v", "-p", str(max(1, int(page)))]
+        if mine:
+            cmd.append("-m")
+        if search:
+            cmd.extend(["-s", str(search).strip()])
+
+        with tempfile.TemporaryDirectory(prefix="kaggle_cfg_") as tmp_cfg:
+            env = _build_kaggle_env(username, api_key, Path(tmp_cfg))
+            try:
+                proc = subprocess.run(
+                    cmd, env=env, capture_output=True, text=True, timeout=60, check=False
+                )
+            except Exception as exc:
+                return False, [], f"Failed running kaggle datasets list: {exc}"
+
+        combined = f"{proc.stdout}\n{proc.stderr}".strip()
+        if proc.returncode != 0:
+            return False, [], combined or "kaggle datasets list failed"
+
+        stdout_clean = proc.stdout.strip()
+        if not stdout_clean or stdout_clean.lower().startswith("no datasets found"):
+            return True, [], stdout_clean or "No datasets found"
+
+        rows: list[dict[str, Any]] = []
+        try:
+            reader = csv.DictReader(io.StringIO(stdout_clean))
+            for row in reader:
+                if any(v for v in row.values()):
+                    rows.append({k: (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k})
+        except Exception:
+            return True, [], stdout_clean
+        return True, rows, f"Found {len(rows)} dataset(s)"
+
+    def upload_dataset(
+        self,
+        session_rec: dict[str, Any],
+        source_path: str,
+        slug: str | None = None,
+        title: str | None = None,
+        is_private: bool = True,
+        dir_mode: str = "zip",
+        version_notes: str = "Updated via Session Hub",
+        update_if_exists: bool = True,
+        owner_username: str | None = None,
+    ) -> tuple[bool, str | None, str, str]:
+        """Create or update a Kaggle dataset from a local file or directory using isolated per-account creds."""
+        src = Path(source_path).expanduser().resolve()
+        if not src.exists():
+            return False, None, "error", f"Source path does not exist: {src}"
+
+        base_slug = slugify(slug or title or src.stem)
+        if len(base_slug) < 6:
+            base_slug = f"{base_slug}-dataset"[:50]
+        clean_title = (title or base_slug).strip()
+        if len(clean_title) < 6:
+            clean_title = f"{clean_title} Dataset"
+        clean_title = clean_title[:50]
+
+        if bool(session_rec.get("is_demo")):
+            ref = f"{session_rec['identity']}/{base_slug}"
+            return True, ref, "created", f"[DEMO] Created Kaggle dataset {ref} from {src}"
+
+        username = str(session_rec["identity"]).strip()
+        api_key = str(session_rec.get("api_key") or "").strip()
+        if not api_key:
+            return False, None, "error", f"Session '{session_rec['name']}' has no Kaggle API key configured."
+
+        if dir_mode not in ("zip", "tar", "skip"):
+            dir_mode = "zip"
+
+        with tempfile.TemporaryDirectory(prefix="kaggle_cfg_") as tmp_cfg, tempfile.TemporaryDirectory(
+            prefix="kaggle_ds_stage_"
+        ) as tmp_stage:
+            env = _build_kaggle_env(username, api_key, Path(tmp_cfg))
+            owner = (owner_username or "").strip() or self._resolve_kaggle_owner(username, api_key, env)
+            dataset_ref = f"{owner}/{base_slug}"
+
+            stage_dir = Path(tmp_stage)
+            if src.is_file():
+                shutil.copy2(src, stage_dir / src.name)
+            else:
+                for item in src.iterdir():
+                    if item.name == "dataset-metadata.json":
+                        continue
+                    dst = stage_dir / item.name
+                    if item.is_dir():
+                        shutil.copytree(item, dst)
+                    else:
+                        shutil.copy2(item, dst)
+
+            metadata = {
+                "title": clean_title,
+                "id": dataset_ref,
+                "licenses": [{"name": "CC0-1.0"}],
+            }
+            (stage_dir / "dataset-metadata.json").write_text(
+                json.dumps(metadata, indent=2), encoding="utf-8"
+            )
+
+            create_cmd = _kaggle_cli_cmd() + [
+                "datasets",
+                "create",
+                "-p",
+                str(stage_dir),
+                "-q",
+                "-r",
+                dir_mode,
+            ]
+            if not is_private:
+                create_cmd.append("-u")
+
+            try:
+                proc = subprocess.run(
+                    create_cmd, env=env, capture_output=True, text=True, timeout=600, check=False
+                )
+            except Exception as exc:
+                return False, dataset_ref, "error", f"Failed running kaggle datasets create: {exc}"
+
+            combined = f"{proc.stdout}\n{proc.stderr}".strip()
+            low = combined.lower()
+            already_exists = (
+                "already in use" in low
+                or "already exists" in low
+                or "409" in low
+                or "duplicate" in low
+            )
+
+            if proc.returncode == 0 and "error" not in low and not already_exists:
+                return True, dataset_ref, "created", combined or f"Created {dataset_ref}"
+
+            if update_if_exists and already_exists:
+                ver_cmd = _kaggle_cli_cmd() + [
+                    "datasets",
+                    "version",
+                    "-p",
+                    str(stage_dir),
+                    "-m",
+                    version_notes or "Updated via Session Hub",
+                    "-q",
+                    "-r",
+                    dir_mode,
+                ]
+                try:
+                    vproc = subprocess.run(
+                        ver_cmd, env=env, capture_output=True, text=True, timeout=600, check=False
+                    )
+                except Exception as exc:
+                    return False, dataset_ref, "error", f"Failed running kaggle datasets version: {exc}"
+                vcombined = f"{vproc.stdout}\n{vproc.stderr}".strip()
+                if vproc.returncode == 0 and "400" not in vcombined and "403" not in vcombined and "401" not in vcombined:
+                    return True, dataset_ref, "updated", vcombined or f"Updated {dataset_ref}"
+                return False, dataset_ref, "error", vcombined or "kaggle datasets version failed"
+
+            return False, dataset_ref, "error", combined or "kaggle datasets create failed"
+
 
