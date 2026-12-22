@@ -232,6 +232,12 @@ class KaggleRunner:
         combined = f"{proc.stdout}\n{proc.stderr}".strip()
         self.db.append_job_logs(job_id, f"[kaggle push]\n{combined}\n")
 
+        # Kaggle push prints the canonical URL with the true account handle (important for KGAT_ tokens)
+        m_ref = re.search(r"kaggle\.com/code/([A-Za-z0-9_-]+/[A-Za-z0-9_-]+)", combined)
+        if m_ref:
+            kernel_ref = m_ref.group(1)
+            username, kernel_slug = kernel_ref.split("/", 1)
+
         low_out = combined.lower()
         push_failed = (
             proc.returncode != 0
@@ -285,6 +291,18 @@ class KaggleRunner:
         )
         return True, f"Pushed to Kaggle kernel {kernel_ref} ({verified_label})", kernel_ref
 
+    def _effective_kernel_ref(self, job: dict[str, Any]) -> str:
+        ref = str(job.get("kernel_ref") or "").strip()
+        logs = str(job.get("logs") or "")
+        m_ref = re.search(r"kaggle\.com/code/([A-Za-z0-9_-]+/[A-Za-z0-9_-]+)", logs)
+        if m_ref and m_ref.group(1) != ref:
+            ref = m_ref.group(1)
+            try:
+                self.db.update_job(str(job["id"]), kernel_ref=ref)
+            except Exception:
+                pass
+        return ref
+
     def stop_job(self, session_rec: dict[str, Any], job_id: str) -> tuple[bool, str]:
         """Terminate a queued/running Kaggle kernel on the cloud via `delete_kernel` so it stops burning GPU quota."""
         job = self.db.get_job_raw(job_id)
@@ -293,7 +311,7 @@ class KaggleRunner:
         if bool(session_rec.get("is_demo")):
             return True, "Cancelled demo Kaggle job"
 
-        kernel_ref = str(job.get("kernel_ref") or "").strip()
+        kernel_ref = self._effective_kernel_ref(job)
         if not kernel_ref or "/" not in kernel_ref:
             return True, "No remote Kaggle kernel_ref to terminate"
 
@@ -348,7 +366,8 @@ class KaggleRunner:
 
         with tempfile.TemporaryDirectory(prefix="kaggle_cfg_") as tmp_cfg:
             env = _build_kaggle_env(username, api_key, Path(tmp_cfg))
-            cmd = _kaggle_cli_cmd() + ["kernels", "status", str(job["kernel_ref"])]
+            eff_ref = self._effective_kernel_ref(job)
+            cmd = _kaggle_cli_cmd() + ["kernels", "status", eff_ref]
             try:
                 proc = subprocess.run(
                     cmd, env=env, capture_output=True, text=True, timeout=60, check=False
@@ -398,10 +417,11 @@ class KaggleRunner:
 
         with tempfile.TemporaryDirectory(prefix="kaggle_cfg_") as tmp_cfg:
             env = _build_kaggle_env(username, api_key, Path(tmp_cfg))
+            eff_ref = self._effective_kernel_ref(job)
             cmd = _kaggle_cli_cmd() + [
                 "kernels",
                 "output",
-                str(job["kernel_ref"]),
+                eff_ref,
                 "-p",
                 str(out_dir),
             ]
@@ -569,7 +589,11 @@ class KaggleRunner:
         if proc.returncode != 0:
             return False, [], combined or "kaggle datasets list failed"
 
-        stdout_clean = proc.stdout.strip()
+        stdout_lines = [
+            ln for ln in proc.stdout.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("Warning:")
+        ]
+        stdout_clean = "\n".join(stdout_lines).strip()
         if not stdout_clean or stdout_clean.lower().startswith("no datasets found"):
             return True, [], stdout_clean or "No datasets found"
 
